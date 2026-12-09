@@ -95,7 +95,13 @@ pub(crate) fn playlist_card(
         )
         .weight(FontWeight::SEMIBOLD)
         .underline()
-        .meta(ui::ClippedText::new("meta", playlist.owner.clone()))
+        .meta(ui::ClippedText::new(
+            "meta",
+            match only_plays(playlist, playback, cx) {
+                true => t!("card-start-listening"),
+                false => SharedString::from(playlist.owner.clone()),
+            },
+        ))
         .map(|card| playable(card, origin, playing, playback))
         .press(move |_, _, cx| navigate(Destination::Playlist(opened.clone()), cx))
         .menu(CardMenu::opener(
@@ -226,9 +232,15 @@ pub(crate) fn item_card(
 ) -> Card {
     match item {
         GenreItem::Album(album) => album_card(id, album, playback, cx),
-        GenreItem::Playlist(playlist) => playlist_card(id, playlist, playback, cx)
-            .aria_description(playlist_meta(playlist))
-            .meta(ui::ClippedText::new("meta", playlist_meta(playlist))),
+        GenreItem::Playlist(playlist) => {
+            let caption = match only_plays(playlist, playback, cx) {
+                true => t!("card-start-listening"),
+                false => playlist_meta(playlist),
+            };
+            playlist_card(id, playlist, playback, cx)
+                .aria_description(caption.clone())
+                .meta(ui::ClippedText::new("meta", caption))
+        }
         GenreItem::Artist(artist) => artist_card(id, artist, playback, cx),
         GenreItem::Genre(genre) => genre_card(id, genre),
         GenreItem::Track(track) => {
@@ -357,6 +369,9 @@ pub(crate) fn listed(
                 ),
                 &theme,
             )),
+        GenreItem::Playlist(playlist) if only_plays(playlist, playback, cx) => card
+            .aria_description(t!("card-start-listening"))
+            .meta(ui::ClippedText::new("meta", t!("card-start-listening"))),
         GenreItem::Playlist(playlist) => card
             .aria_description(spoken_caption([
                 t!("kind-playlist"),
@@ -558,6 +573,14 @@ fn playable(card: Card, origin: Origin, playing: bool, playback: &Entity<Playbac
         toggled.update(cx, |playback, cx| playback.toggle_origin(&origin, cx));
     })
     .warm(move |_, cx| warmed.update(cx, |playback, cx| playback.warm_origin(&warm, cx)))
+}
+
+/// Whether `playlist` is played rather than opened, as Spotify's DJ is, which its card says in
+/// place of who made it.
+fn only_plays(playlist: &Playlist, playback: &Entity<Playback>, cx: &App) -> bool {
+    playback
+        .read(cx)
+        .only_plays(&Origin::playlist(playlist.id.clone()), cx)
 }
 
 #[cfg(test)]
