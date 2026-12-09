@@ -15,14 +15,14 @@ Sonora Remix treats Spotify, YouTube Music and local files as **sources of one l
 - **YouTube Music session notice:** if a stored session expires, the app says so and offers a way to sign in again.
 - **No upstream install ping:** the fork sends no usage data to Sonora's stats server.
 
-## Windows portable build
+## Windows
 
-Download `sonora-remix-v0.53.0-remix.1-windows-x64.zip`, unzip it anywhere and run `sonora-remix.exe`.
+Choose one:
 
-- Windows 10 or 11 with WebView2.
-- Spotify playback requires Spotify Premium.
-- Data and settings stay in `%LOCALAPPDATA%\sonora-remix` and `%APPDATA%\sonora-remix`; the build does not touch Sonora's data.
-- The `.sha256` file beside the zip is the SHA-256 of the archive.
+- **Installer (recommended):** download `Sonora-Remix-Setup-0.53.0-remix.1.exe` and run it. It installs for the current user, adds shortcuts and lists Sonora Remix in Windows' "Open with" menu. No administrator rights are required.
+- **Portable:** download `sonora-remix-v0.53.0-remix.1-windows-x64.zip`, unzip it anywhere and run `sonora-remix.exe`.
+
+Both builds need Windows 10 or 11 with WebView2. Spotify playback requires Spotify Premium. Data and settings stay in `%LOCALAPPDATA%\sonora-remix` and `%APPDATA%\sonora-remix`; the build does not touch Sonora's data. Each `.sha256` file beside an asset is its SHA-256 checksum.
 
 ## Known limitations
 

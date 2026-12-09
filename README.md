@@ -139,7 +139,9 @@ There is no ETA. The desktop fork comes first; the Android app is the next major
 
 ### Windows
 
-Download the latest `sonora-remix-...-windows-x64.zip` from [Releases](https://github.com/jaimepa17/sonora-remix/releases), unzip it anywhere and run `sonora-remix.exe`. It is portable; there is no installer and nothing is written outside the app's own folders.
+Download the latest **installer** `Sonora-Remix-Setup-...exe` from [Releases](https://github.com/jaimepa17/sonora-remix/releases) and run it. It installs for the current user, adds Start Menu and desktop shortcuts, and lists Sonora Remix in Windows' "Open with" menu. No administrator rights are required.
+
+If you prefer a portable copy, download `sonora-remix-...-windows-x64.zip` instead, unzip it anywhere and run `sonora-remix.exe`.
 
 - Windows 10 or 11 with WebView2 (included in current Windows builds).
 - Spotify playback requires Spotify Premium. YouTube Music uses the account you sign in with.

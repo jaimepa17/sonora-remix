@@ -1,6 +1,6 @@
 param(
     [string]$Version = "0.0.0",
-    [string]$Executable = "target/release/sonora.exe",
+    [string]$Executable = "target/release/sonora-remix.exe",
     [string]$Output = "dist"
 )
 
@@ -21,8 +21,14 @@ if (-not $iscc) {
 $env:SONORA_VERSION = $Version.TrimStart("v")
 $env:SONORA_EXE = $source.Path
 $env:SONORA_DIST = (Resolve-Path $outputPath).Path
+if (-not $env:SONORA_ARCH) {
+    $env:SONORA_ARCH = "x64compatible"
+}
+if (-not $env:SONORA_SETUP) {
+    $env:SONORA_SETUP = "Sonora-Remix-Setup-$($Version.TrimStart('v'))"
+}
 
-& $iscc (Join-Path $PSScriptRoot "sonora.iss")
+& $iscc (Join-Path $PSScriptRoot "sonora-remix.iss")
 if ($LASTEXITCODE -ne 0) {
     throw "Inno Setup failed with exit code $LASTEXITCODE"
 }
