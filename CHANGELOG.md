@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Recent in the Local hub gathers the plays of every connected source in one list, badged with the source each song plays from.
+
 ## [0.53.0] - 2026-12-08
 
 ### Added

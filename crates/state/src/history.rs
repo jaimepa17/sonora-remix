@@ -1,10 +1,10 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
 use gpui::{App, Context, Entity, Task};
-use music::{ArtistRef, ItemId, Track, TrackId};
+use music::{ArtistRef, ItemId, MusicApi, Track, TrackId, TrackMeta, TrackSource};
 use rusqlite::types::Value;
 use rusqlite::{Connection, params, params_from_iter};
 use storage::Database;
@@ -23,6 +23,13 @@ const COLUMN_COUNT: usize = 13;
 
 /// One `plays` row as stored, column by column, so a removed play goes back exactly as it was.
 type Row = Vec<Value>;
+
+/// One play read back: the scope its row is filed under, and the track stamped with the source
+/// it plays from, so a page that gathers every account can name it and play it.
+struct Play {
+    scope: String,
+    track: Track,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HistoryState {
@@ -104,7 +111,7 @@ impl Store {
                 Applied::Removed { scope, track, rows }
             }
             Edit::Restore(rows) => Applied::Restored(self.put(&rows)),
-            Edit::Wipe(scope) => Applied::Wiped(self.wipe(&scope)),
+            Edit::Wipe(scope) => Applied::Wiped(self.wipe(scope.as_deref())),
         }
     }
 
@@ -169,46 +176,48 @@ impl Store {
         Ok(())
     }
 
-    fn wipe(&self, scope: &str) -> Result<()> {
-        self.open()?
-            .execute("DELETE FROM plays WHERE scope = ?", params![scope])
-            .context("cannot clear listening history")?;
+    /// Clears one scope's plays, or every scope's when `scope` is `None`. The Local hub shows
+    /// the plays of every account in one list, so clearing it clears what the list holds.
+    fn wipe(&self, scope: Option<&str>) -> Result<()> {
+        let connection = self.open()?;
+        match scope {
+            Some(scope) => connection.execute("DELETE FROM plays WHERE scope = ?", params![scope]),
+            None => connection.execute("DELETE FROM plays", []),
+        }
+        .context("cannot clear listening history")?;
         Ok(())
     }
 
-    fn load(&self, scope: &str) -> Result<Vec<Track>> {
+    fn load(&self, scope: &str) -> Result<Vec<Play>> {
         let connection = self.open()?;
         let mut query = connection
-            .prepare(
-                "SELECT track_id, played_at, name, playable, artists, artist_refs, album,
-                        album_id, cover, duration_ms, explicit
-                 FROM plays
+            .prepare(&format!(
+                "SELECT {COLUMNS} FROM plays
                  WHERE scope = ?
                  ORDER BY played_at DESC
-                 LIMIT ?",
-            )
+                 LIMIT ?"
+            ))
             .context("cannot prepare listening history read")?;
         let rows = query
-            .query_map(params![scope, LOCAL_LIMIT as i64], |row| {
-                let refs = row.get_ref(5)?.as_str()?;
-                let artist_refs: Arc<[ArtistRef]> = serde_json::from_str(refs).unwrap_or_default();
-                let played_at: i64 = row.get(1)?;
-                let duration: i64 = row.get(9)?;
-                Ok(Track {
-                    id: Some(TrackId::from(row.get::<_, String>(0)?)),
-                    name: row.get(2)?,
-                    playable: row.get(3)?,
-                    artists: row.get(4)?,
-                    artist_refs,
-                    album: row.get(6)?,
-                    album_id: row.get::<_, Option<String>>(7)?.map(|id| ItemId::read(&id)),
-                    cover: row.get(8)?,
-                    duration: std::time::Duration::from_millis(duration.max(0) as u64),
-                    added_at: Some(played_at / 1_000),
-                    explicit: row.get(10)?,
-                    ..Default::default()
-                })
-            })
+            .query_map(params![scope, LOCAL_LIMIT as i64], play)
+            .context("cannot read listening history")?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .context("cannot decode listening history")
+    }
+
+    /// Every account's plays in one list, newest first. The Local hub asks for this so Recent
+    /// names and plays each song through the source it came from.
+    fn load_all(&self) -> Result<Vec<Play>> {
+        let connection = self.open()?;
+        let mut query = connection
+            .prepare(&format!(
+                "SELECT {COLUMNS} FROM plays
+                 ORDER BY played_at DESC
+                 LIMIT ?"
+            ))
+            .context("cannot prepare listening history read")?;
+        let rows = query
+            .query_map(params![LOCAL_LIMIT as i64], play)
             .context("cannot read listening history")?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .context("cannot decode listening history")
@@ -224,7 +233,8 @@ enum Edit {
         track: Box<Track>,
     },
     Restore(Vec<Row>),
-    Wipe(String),
+    /// Clears one scope's plays, or the whole log when `None`.
+    Wipe(Option<String>),
 }
 
 /// How an [`Edit`] went.
@@ -253,7 +263,8 @@ pub struct History {
     state: HistoryState,
     tracks: Vec<Track>,
     pending: Vec<Track>,
-    active: Option<(String, TrackId)>,
+    /// The source and song of the play on air, so a repeat of it is not logged twice.
+    active: Option<(TrackSource, TrackId)>,
     task: Option<Task<()>>,
     /// Edits waiting for the batch under way to finish.
     edits: Vec<Edit>,
@@ -265,6 +276,12 @@ pub struct History {
     /// Bumped whenever the list is reset, so a removal that lands afterwards offers no undo
     /// and is not put back into a list that was cleared.
     era: u64,
+    /// The scope each listed play is filed under, so a list gathering every account removes
+    /// the row it shows rather than a row of the current scope.
+    origins: HashMap<(TrackId, i64), String>,
+    /// How many sources were live when the list last loaded, so the hub's Recent reads the
+    /// newest source as soon as its account comes back.
+    live_sources: usize,
 }
 
 impl History {
@@ -289,6 +306,16 @@ impl History {
         })
         .detach();
 
+        // The Local hub can load before the stored accounts come back. Each account notifies
+        // the session as it lands, and the list reads again once more sources are live.
+        cx.observe(&session, |this, _, cx| {
+            let session = this.session.read(cx);
+            if session.local_only() && session.live_slugs().count() > this.live_sources {
+                this.refresh(cx);
+            }
+        })
+        .detach();
+
         let mut history = Self {
             session,
             playback,
@@ -304,6 +331,8 @@ impl History {
             removals: Vec::new(),
             removal_toast: None,
             era: 0,
+            origins: HashMap::new(),
+            live_sources: 0,
         };
         history.refresh(cx);
         history
@@ -323,14 +352,23 @@ impl History {
         if track.id.is_none() || track.added_at.is_none() {
             return;
         }
-        let Some(scope) = self.scope(cx) else {
-            return;
-        };
         let same = |held: &Track| held.id == track.id && held.added_at == track.added_at;
         let Some(at) = self.tracks.iter().position(same) else {
             return;
         };
+        let Some(scope) = track
+            .id
+            .clone()
+            .zip(track.added_at)
+            .and_then(|key| self.origins.get(&key).cloned())
+            .or_else(|| self.scope(cx))
+        else {
+            return;
+        };
         let track = self.tracks.remove(at);
+        if let (Some(id), Some(played_at)) = (track.id.clone(), track.added_at) {
+            self.origins.remove(&(id, played_at));
+        }
         self.pending.retain(|held| !same(held));
         cx.notify();
         self.write(
@@ -345,6 +383,11 @@ impl History {
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         let Some(scope) = self.scope(cx) else {
             return;
+        };
+        // The Local hub lists every account's plays, so its Clear clears the whole log.
+        let scope = match self.session.read(cx).local_only() {
+            true => None,
+            false => Some(scope),
         };
         self.reset(cx);
         self.write(Edit::Wipe(scope), cx);
@@ -410,8 +453,8 @@ impl History {
                     rows: Err(error),
                 } => {
                     log::warn!("history: cannot remove a play: {error:#}");
-                    if current && self.scope(cx).as_deref() == Some(scope.as_str()) {
-                        self.put_back(*track);
+                    if current {
+                        self.put_back(*track, scope);
                         cx.notify();
                     }
                     failed("toast-history-remove-failed", &error, cx);
@@ -463,12 +506,18 @@ impl History {
     fn undo(&mut self, cx: &mut Context<Self>) {
         self.removal_toast = None;
         let scope = self.scope(cx);
+        let whole_log = self.session.read(cx).local_only();
         let mut rows = Vec::new();
         for removal in std::mem::take(&mut self.removals) {
-            if scope.as_deref() == Some(removal.scope.as_str()) {
-                self.put_back(*removal.track);
+            let Removal {
+                scope: row_scope,
+                track,
+                rows: taken,
+            } = removal;
+            if whole_log || scope.as_deref() == Some(row_scope.as_str()) {
+                self.put_back(*track, row_scope);
             }
-            rows.extend(removal.rows);
+            rows.extend(taken);
         }
         cx.notify();
         if !rows.is_empty() {
@@ -477,8 +526,9 @@ impl History {
     }
 
     /// Puts a play back into the list where its time places it. A play the list already holds
-    /// is left alone, and one put back during a refresh survives it.
-    fn put_back(&mut self, track: Track) {
+    /// is left alone, and one put back during a refresh survives it. The scope it is filed under
+    /// is kept so it can be removed again.
+    fn put_back(&mut self, track: Track, scope: String) {
         if self
             .tracks
             .iter()
@@ -493,6 +543,9 @@ impl History {
             .unwrap_or(self.tracks.len());
         if self.task.is_some() {
             self.pending.push(track.clone());
+        }
+        if let (Some(id), Some(played_at)) = (track.id.clone(), track.added_at) {
+            self.origins.insert((id, played_at), scope);
         }
         self.tracks.insert(at, track);
         self.state = HistoryState::Ready;
@@ -518,34 +571,105 @@ impl History {
         };
         let store = self.store.clone();
         let io = self.io.clone();
-        // The provider's own cross-device recently played folds in here.
-        let client = self.session.read(cx).client();
+        // The Local hub gathers every account's plays; a provider profile keeps its own.
+        let whole_log = self.session.read(cx).local_only();
+        let (providers, live) = {
+            let session = self.session.read(cx);
+            let providers: Vec<(TrackSource, Arc<dyn MusicApi>)> = match whole_log {
+                true => session
+                    .live_slugs()
+                    .filter_map(|slug| {
+                        session
+                            .client_for_slug(slug)
+                            .map(|client| (TrackSource::provider(slug), client))
+                    })
+                    .collect(),
+                false => session
+                    .provider_slug()
+                    .and_then(|slug| {
+                        session
+                            .client()
+                            .map(|client| (TrackSource::provider(slug), client))
+                    })
+                    .into_iter()
+                    .collect(),
+            };
+            (providers, session.live_slugs().count())
+        };
+        self.live_sources = live;
         // A refresh with something to show must not blank the list back to a skeleton.
         if self.tracks.is_empty() {
             self.state = HistoryState::Loading;
             cx.notify();
         }
 
+        let current = scope.clone();
         self.task = Some(cx.spawn(async move |this, cx| {
             let loaded = join(io.spawn(async move {
-                tokio::task::spawn_blocking(move || store.load(&scope)).await?
+                tokio::task::spawn_blocking(move || match whole_log {
+                    true => store.load_all(),
+                    false => store.load(&scope),
+                })
+                .await?
             }))
             .await;
-            let recent = match client {
-                Some(client) => join(io.spawn(async move { client.recently_played().await })).await,
-                None => Ok(Vec::new()),
-            };
+            // Every live provider's own cross-device never played folds in here.
+            let recent = join(io.spawn(async move {
+                Ok(futures::future::join_all(providers.into_iter().map(
+                    |(source, client)| async move {
+                        let tracks = match client.recently_played().await {
+                            Ok(tracks) => tracks,
+                            Err(error) => {
+                                log::warn!(
+                                    "history: cannot load {}'s recently played: {error:#}",
+                                    source.text()
+                                );
+                                Vec::new()
+                            }
+                        };
+                        (source, tracks)
+                    },
+                ))
+                .await)
+            }))
+            .await;
             this.update(cx, |this, cx| {
                 this.task = None;
                 match loaded {
-                    Ok(tracks) => {
-                        let mut plays = std::mem::take(&mut this.pending);
-                        match plays.is_empty() {
-                            true => plays = tracks,
-                            false => plays.extend(tracks),
+                    Ok(loaded) => {
+                        let mut plays = loaded;
+                        for track in std::mem::take(&mut this.pending) {
+                            plays.push(Play {
+                                scope: current.clone(),
+                                track,
+                            });
                         }
-                        dedupe(&mut plays);
-                        this.tracks = merge_recent(recent, plays, LOCAL_LIMIT);
+                        dedupe_plays(&mut plays);
+                        let mut origins = HashMap::with_capacity(plays.len());
+                        for play in &plays {
+                            if let (Some(id), Some(played_at)) =
+                                (play.track.id.clone(), play.track.added_at)
+                            {
+                                origins.insert((id, played_at), play.scope.clone());
+                            }
+                        }
+                        let mut tracks: Vec<Track> =
+                            plays.into_iter().map(|play| play.track).collect();
+                        tracks.truncate(LOCAL_LIMIT);
+                        let recent = recent.unwrap_or_else(|error| {
+                            log::warn!(
+                                "history: cannot load recent plays from the sources: {error:#}"
+                            );
+                            Vec::new()
+                        });
+                        for (source, mut played) in recent {
+                            for track in &mut played {
+                                track.meta.edit(|meta| meta.source = Some(source.clone()));
+                            }
+                            tracks = merge_recent(Ok(played), tracks, LOCAL_LIMIT);
+                        }
+                        this.origins = origins;
+                        this.tracks = tracks;
                         this.state = HistoryState::Ready;
                     }
                     Err(error) => {
@@ -573,10 +697,24 @@ impl History {
             self.active = None;
             return;
         };
-        let Some(provider) = self.session.read(cx).track_slug(&track_id) else {
+        // The source the track plays from decides whose play this is. A track played before
+        // sources existed falls back to the active account or the music folder.
+        let source = track
+            .meta
+            .source
+            .clone()
+            .or_else(|| match track_id.is_local() {
+                true => Some(TrackSource::Local),
+                false => self
+                    .session
+                    .read(cx)
+                    .track_slug(&track_id)
+                    .map(TrackSource::provider),
+            });
+        let Some(source) = source else {
             return;
         };
-        let key = (provider.to_owned(), track_id.clone());
+        let key = (source.clone(), track_id.clone());
         if self.active.as_ref() == Some(&key) {
             return;
         }
@@ -584,19 +722,23 @@ impl History {
 
         let played_at = now();
         track.added_at = Some(played_at / 1_000);
+        track.meta.edit(|meta| meta.source = Some(source.clone()));
         // the oldest play goes first, so a full list never grows its buffer to take the newest
         self.tracks.truncate(LOCAL_LIMIT.saturating_sub(1));
         self.tracks.insert(0, track.clone());
+        if let (Some(id), Some(played_at)) = (track.id.clone(), track.added_at) {
+            self.origins.insert((id, played_at), scope.clone());
+        }
         if self.task.is_some() {
             self.pending.push(track.clone());
         }
         self.state = HistoryState::Ready;
         cx.notify();
 
-        self.report(&track_id, cx);
+        self.report(&track_id, &source, cx);
 
         let store = self.store.clone();
-        let provider = provider.to_owned();
+        let provider = source.text().to_owned();
         self.io.spawn(async move {
             let saved = tokio::task::spawn_blocking(move || {
                 store.save(&scope, &provider, &track, played_at)
@@ -610,13 +752,17 @@ impl History {
         });
     }
 
-    /// Reports the play to the provider that owns the track, fire-and-forget. A failure is
-    /// logged and dropped, never touching what the listener hears.
-    fn report(&self, track_id: &TrackId, cx: &Context<Self>) {
+    /// Reports the play to the provider that owns the track, fire-and-forget. The source picks
+    /// the account, so a song played through the Local hub still reaches the service it came
+    /// from. A failure is logged and dropped, never touching what the listener hears.
+    fn report(&self, track_id: &TrackId, source: &TrackSource, cx: &Context<Self>) {
         let Some(track_id) = track_id.provider().map(str::to_owned) else {
             return;
         };
-        let Some(client) = self.session.read(cx).client() else {
+        let Some(slug) = source.provider_slug().map(str::to_owned) else {
+            return;
+        };
+        let Some(client) = self.session.read(cx).client_for_slug(&slug) else {
             return;
         };
         let playlist_id = self
@@ -650,6 +796,8 @@ impl History {
         self.tracks.clear();
         self.pending.clear();
         self.removals.clear();
+        self.origins.clear();
+        self.live_sources = 0;
         self.era += 1;
         if let Some(id) = self.removal_toast.take() {
             Toasts::close(id, cx);
@@ -698,13 +846,45 @@ fn merge_recent(recent: Result<Vec<Track>>, mut local: Vec<Track>, limit: usize)
     local
 }
 
+/// Reads one `plays` row, whose columns are [`COLUMNS`], and stamps the track with the source
+/// its provider column names so the page can badge it and play it through that source.
+fn play(row: &rusqlite::Row<'_>) -> rusqlite::Result<Play> {
+    let refs = row.get_ref(7)?.as_str()?;
+    let artist_refs: Arc<[ArtistRef]> = serde_json::from_str(refs).unwrap_or_default();
+    let played_at: i64 = row.get(3)?;
+    let duration: i64 = row.get(11)?;
+    let provider: String = row.get(1)?;
+    Ok(Play {
+        scope: row.get(0)?,
+        track: Track {
+            id: Some(TrackId::from(row.get::<_, String>(2)?)),
+            name: row.get(4)?,
+            playable: row.get(5)?,
+            artists: row.get(6)?,
+            artist_refs,
+            album: row.get(8)?,
+            album_id: row.get::<_, Option<String>>(9)?.map(|id| ItemId::read(&id)),
+            cover: row.get(10)?,
+            duration: std::time::Duration::from_millis(duration.max(0) as u64),
+            added_at: Some(played_at / 1_000),
+            explicit: row.get(12)?,
+            meta: TrackMeta {
+                source: Some(TrackSource::read(&provider)),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        },
+    })
+}
+
 /// Drops every play after the first of the same track at the same time, keeping the order.
-fn dedupe(plays: &mut Vec<Track>) {
+fn dedupe_plays(plays: &mut Vec<Play>) {
     let first: Vec<bool> = {
         let mut seen = HashSet::new();
         plays
             .iter()
-            .map(|track| seen.insert((track.id.as_ref(), track.added_at)))
+            .map(|play| seen.insert((play.track.id.clone(), play.track.added_at)))
             .collect()
     };
     let mut first = first.into_iter();
