@@ -62,6 +62,8 @@ nav-hub = All music
 hub-eyebrow = Local hub
 hub-source-failed = This source could not be loaded
 hub-no-playlists = No playlists here
+hub-no-albums = No albums here
+hub-no-artists = No artists here
 hub-no-recommendations = No recommendations from this source yet
 hub-no-sources = Connect a source to gather its music here
 hub-sources = { $count ->
@@ -268,6 +270,16 @@ count-playlists =
     { $count ->
         [one] { $count } playlist
        *[other] { $count } playlists
+    }
+count-albums =
+    { $count ->
+        [one] { $count } album
+       *[other] { $count } albums
+    }
+count-artists =
+    { $count ->
+        [one] { $count } artist
+       *[other] { $count } artists
     }
 count-folders =
     { $count ->

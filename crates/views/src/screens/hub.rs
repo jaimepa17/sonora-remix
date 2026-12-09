@@ -3,7 +3,7 @@ use gpui::{
     AnyElement, App, Context, Entity, FontWeight, Render, ScrollHandle, SharedString, Window, div,
 };
 use i18n::t;
-use music::{Playlist, Track, TrackSource as MusicSource};
+use music::{Album, Playlist, SavedArtist, Track, TrackSource as MusicSource};
 use router::{Destination, SettingsPage, navigate};
 use state::{Hub, Playback, Sonora};
 use ui::{
@@ -21,10 +21,12 @@ use crate::shared::page::Page;
 use crate::shared::tracks::{LIBRARY_COLUMNS, TrackSource as TableSource, TrackTable as _, Tracks};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum HubTab {
+pub(crate) enum HubTab {
     Home,
-    Playlists,
     Songs,
+    Albums,
+    Artists,
+    Playlists,
 }
 
 struct HubTracks(Entity<Hub>);
@@ -113,13 +115,22 @@ impl HubView {
         cx.notify();
     }
 
+    /// Opens the page on `tab`, which the library rows use to show their section of the hub.
+    pub(crate) fn select(&mut self, tab: HubTab, cx: &mut Context<Self>) {
+        self.set_tab(tab, cx);
+    }
+
     fn header(&self, cx: &App) -> AnyElement {
         let hub = self.hub.read(cx);
         let sections = hub.sections();
         let songs: usize = sections.iter().map(|section| section.tracks.len()).sum();
         let playlists: usize = sections.iter().map(|section| section.playlists.len()).sum();
+        let albums: usize = sections.iter().map(|section| section.albums.len()).sum();
+        let artists: usize = sections.iter().map(|section| section.artists.len()).sum();
         let mut strip = HeroMetaStrip::new()
             .text(t!("count-songs", count = songs))
+            .text(t!("count-albums", count = albums))
+            .text(t!("count-artists", count = artists))
             .text(t!("count-playlists", count = playlists));
         if !sections.is_empty() {
             strip = strip.text(t!("hub-sources", count = sections.len()));
@@ -139,8 +150,10 @@ impl HubView {
             "hub-tabs",
             [
                 (HubTab::Home, t!("nav-home")),
-                (HubTab::Playlists, t!("nav-playlists")),
                 (HubTab::Songs, t!("nav-songs")),
+                (HubTab::Albums, t!("nav-albums")),
+                (HubTab::Artists, t!("nav-artists")),
+                (HubTab::Playlists, t!("nav-playlists")),
             ],
             chosen,
             cx.listener(|this, tab: &HubTab, _, cx| this.set_tab(*tab, cx)),
@@ -301,6 +314,218 @@ impl HubView {
                         )
                     })
                     .child(shelves)
+                    .child(div().h(theme.metrics.inset)),
+            );
+        }
+        page.into_any_element()
+    }
+
+    /// The albums of every source, by card, played through the account that lists them.
+    fn albums(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let hub = self.hub.read(cx);
+        let layout = CardGrid::layout(self.width.get(), window);
+        let theme = *cx.theme();
+
+        if hub.is_loading() && hub.sections().is_empty() {
+            return div()
+                .flex()
+                .flex_wrap()
+                .w_full()
+                .gap_x(layout.gap)
+                .gap_y_6()
+                .children((0..6usize).map(|place| {
+                    Card::skeleton(("hub-pending", place))
+                        .tile(layout.card)
+                        .into_any_element()
+                }))
+                .into_any_element();
+        }
+        if hub.sections().is_empty() {
+            return Label::new(t!("hub-no-sources"))
+                .vacant()
+                .status("hub-no-sources")
+                .into_any_element();
+        }
+
+        let mut page = div().flex().flex_col().gap_8();
+        for (index, section) in hub.sections().iter().enumerate() {
+            let count = section.albums.len();
+            let cards = section.albums.iter().enumerate().map(|(place, album)| {
+                let card = match section.source.is_local() {
+                    true => cards::album_card(
+                        ("hub-album", index * 10_000 + place),
+                        album,
+                        &self.playback,
+                        cx,
+                    ),
+                    false => source_album_card(
+                        ("hub-album", index * 10_000 + place),
+                        album,
+                        &section.source,
+                        &section.name,
+                        self.hub.clone(),
+                    ),
+                };
+                card.tile(layout.card)
+                    .flat()
+                    .aria_position_in_set(place + 1)
+                    .aria_size_of_set(count)
+                    .into_any_element()
+            });
+            let mark = match section.source.is_local() {
+                true => crate::shared::blend::LOCAL_MARK,
+                false => {
+                    ProviderMark::of(section.source.provider_slug().unwrap_or_default()).logo()
+                }
+            };
+            let heading = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(Badge::icon(mark))
+                .child(
+                    Label::new(SharedString::from(section.name.clone()))
+                        .title()
+                        .heading(("hub-source", index), 2),
+                );
+
+            page = page.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(heading)
+                    .when_some(section.error.clone(), |this, _| {
+                        this.child(
+                            Label::new(t!("hub-source-failed"))
+                                .vacant()
+                                .status(("hub-source-failed", index)),
+                        )
+                    })
+                    .when(count == 0 && section.error.is_none(), |this| {
+                        this.child(
+                            Label::new(t!("hub-no-albums"))
+                                .vacant()
+                                .status(("hub-no-albums", index)),
+                        )
+                    })
+                    .when(count > 0, |this| {
+                        this.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .w_full()
+                                .gap_x(layout.gap)
+                                .gap_y_6()
+                                .children(cards),
+                        )
+                    })
+                    .child(div().h(theme.metrics.inset)),
+            );
+        }
+        page.into_any_element()
+    }
+
+    /// The artists of every source, by card, played through the account that lists them.
+    fn artists(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let hub = self.hub.read(cx);
+        let layout = CardGrid::layout(self.width.get(), window);
+        let theme = *cx.theme();
+
+        if hub.is_loading() && hub.sections().is_empty() {
+            return div()
+                .flex()
+                .flex_wrap()
+                .w_full()
+                .gap_x(layout.gap)
+                .gap_y_6()
+                .children((0..6usize).map(|place| {
+                    Card::skeleton(("hub-pending", place))
+                        .tile(layout.card)
+                        .into_any_element()
+                }))
+                .into_any_element();
+        }
+        if hub.sections().is_empty() {
+            return Label::new(t!("hub-no-sources"))
+                .vacant()
+                .status("hub-no-sources")
+                .into_any_element();
+        }
+
+        let mut page = div().flex().flex_col().gap_8();
+        for (index, section) in hub.sections().iter().enumerate() {
+            let count = section.artists.len();
+            let cards = section.artists.iter().enumerate().map(|(place, artist)| {
+                let card = match section.source.is_local() {
+                    true => cards::artist_card(
+                        ("hub-artist", index * 10_000 + place),
+                        artist,
+                        &self.playback,
+                        cx,
+                    ),
+                    false => source_artist_card(
+                        ("hub-artist", index * 10_000 + place),
+                        artist,
+                        &section.source,
+                        &section.name,
+                        self.hub.clone(),
+                    ),
+                };
+                card.tile(layout.card)
+                    .flat()
+                    .aria_position_in_set(place + 1)
+                    .aria_size_of_set(count)
+                    .into_any_element()
+            });
+            let mark = match section.source.is_local() {
+                true => crate::shared::blend::LOCAL_MARK,
+                false => {
+                    ProviderMark::of(section.source.provider_slug().unwrap_or_default()).logo()
+                }
+            };
+            let heading = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(Badge::icon(mark))
+                .child(
+                    Label::new(SharedString::from(section.name.clone()))
+                        .title()
+                        .heading(("hub-source", index), 2),
+                );
+
+            page = page.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(heading)
+                    .when_some(section.error.clone(), |this, _| {
+                        this.child(
+                            Label::new(t!("hub-source-failed"))
+                                .vacant()
+                                .status(("hub-source-failed", index)),
+                        )
+                    })
+                    .when(count == 0 && section.error.is_none(), |this| {
+                        this.child(
+                            Label::new(t!("hub-no-artists"))
+                                .vacant()
+                                .status(("hub-no-artists", index)),
+                        )
+                    })
+                    .when(count > 0, |this| {
+                        this.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .w_full()
+                                .gap_x(layout.gap)
+                                .gap_y_6()
+                                .children(cards),
+                        )
+                    })
                     .child(div().h(theme.metrics.inset)),
             );
         }
@@ -500,6 +725,90 @@ fn local_controls(index: usize, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// An album of a source other than the local store. Pressing it, or its play control, asks the
+/// hub to fetch it through that source and start it here.
+fn source_album_card(
+    id: impl Into<gpui::ElementId>,
+    album: &Album,
+    source: &MusicSource,
+    provider: &str,
+    hub: Entity<Hub>,
+) -> Card {
+    let mark = ProviderMark::of(source.provider_slug().unwrap_or_default());
+    let name = album.name.clone();
+    let artists = album.artists.clone();
+    let cover = album.cover_large.clone().or_else(|| album.cover.clone());
+    let press_album = album.clone();
+    let play_album = album.clone();
+    let press_source = source.clone();
+    let play_source = source.clone();
+    let opened = hub.clone();
+    let played = hub;
+    let provider = SharedString::from(provider.to_owned());
+
+    Card::new(id, SharedString::from(name))
+        .aria_description(SharedString::from(artists.clone()))
+        .cover(cover)
+        .fallback("icons/disc-3.svg")
+        .weight(FontWeight::SEMIBOLD)
+        .underline()
+        .meta(ClippedText::new("meta", SharedString::from(artists)))
+        .mark(mark.logo(), provider)
+        .hint()
+        .press(move |_, _, cx| {
+            opened.update(cx, |hub, cx| {
+                hub.play_album(press_album.clone(), press_source.clone(), cx)
+            });
+        })
+        .play(false, move |_, _, cx| {
+            played.update(cx, |hub, cx| {
+                hub.play_album(play_album.clone(), play_source.clone(), cx)
+            });
+        })
+}
+
+/// An artist of a source other than the local store, played through the account that lists
+/// them since their page is not wired to the source yet.
+fn source_artist_card(
+    id: impl Into<gpui::ElementId>,
+    artist: &SavedArtist,
+    source: &MusicSource,
+    provider: &str,
+    hub: Entity<Hub>,
+) -> Card {
+    let mark = ProviderMark::of(source.provider_slug().unwrap_or_default());
+    let name = artist.name.clone();
+    let cover = artist.cover.clone();
+    let press_artist = artist.clone();
+    let play_artist = artist.clone();
+    let press_source = source.clone();
+    let play_source = source.clone();
+    let opened = hub.clone();
+    let played = hub;
+    let provider = SharedString::from(provider.to_owned());
+
+    Card::new(id, SharedString::from(name))
+        .aria_description(t!("kind-artist"))
+        .cover(cover)
+        .fallback(ui::PinKind::Artist.icon())
+        .circle()
+        .weight(FontWeight::SEMIBOLD)
+        .underline()
+        .meta(ClippedText::new("meta", t!("kind-artist")))
+        .mark(mark.logo(), provider)
+        .hint()
+        .press(move |_, _, cx| {
+            opened.update(cx, |hub, cx| {
+                hub.play_artist(press_artist.clone(), press_source.clone(), cx)
+            });
+        })
+        .play(false, move |_, _, cx| {
+            played.update(cx, |hub, cx| {
+                hub.play_artist(play_artist.clone(), play_source.clone(), cx)
+            });
+        })
+}
+
 /// A recommended song of a source. Pressing it plays it through the account that listed it,
 /// and its play control toggles the song while it is the one on air.
 fn source_track_card(
@@ -564,6 +873,14 @@ impl Render for HubView {
             HubTab::Songs => div()
                 .size_full()
                 .child(page.table(&self.table))
+                .into_any_element(),
+            HubTab::Albums => div()
+                .size_full()
+                .child(page.child(div().px(pad).pt(pad).child(self.albums(window, cx))))
+                .into_any_element(),
+            HubTab::Artists => div()
+                .size_full()
+                .child(page.child(div().px(pad).pt(pad).child(self.artists(window, cx))))
                 .into_any_element(),
             HubTab::Playlists => div()
                 .size_full()

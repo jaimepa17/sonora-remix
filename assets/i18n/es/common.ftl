@@ -60,6 +60,8 @@ nav-hub = Toda la música
 hub-eyebrow = Centro local
 hub-source-failed = No se pudo cargar esta fuente
 hub-no-playlists = No hay listas aquí
+hub-no-albums = No hay álbumes aquí
+hub-no-artists = No hay artistas aquí
 hub-no-recommendations = Esta fuente aún no tiene recomendaciones
 hub-no-sources = Conecta una fuente para reunir su música aquí
 hub-sources = { $count ->
@@ -232,6 +234,21 @@ count-tracks =
     { $count ->
         [one] { $count } pista
        *[other] { $count } pistas
+    }
+count-playlists =
+    { $count ->
+        [one] { $count } lista
+       *[other] { $count } listas
+    }
+count-albums =
+    { $count ->
+        [one] { $count } álbum
+       *[other] { $count } álbumes
+    }
+count-artists =
+    { $count ->
+        [one] { $count } artista
+       *[other] { $count } artistas
     }
 
 # dates

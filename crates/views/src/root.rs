@@ -26,6 +26,7 @@ use crate::chrome::{
     TitleBarEvent, TitleBarOptions, ToastStack, Toolbar, Tooled,
 };
 use crate::screens::customize::{self, CustomizeView};
+use crate::screens::hub::HubTab;
 use crate::screens::radio::RadioView;
 use crate::screens::search::SearchView;
 use crate::screens::settings::SettingsHeader;
@@ -836,6 +837,10 @@ impl Root {
             }
             Destination::Library(_) => {
                 let session = Sonora::global(cx).session.clone();
+                if session.read(cx).local_only() {
+                    let hub = Sonora::global(cx).hub.clone();
+                    return Some(Box::new(move |cx| hub.read(cx).is_loading()));
+                }
                 let streaming = shelf(Shelf::Streaming);
                 let local = shelf(Shelf::Local);
                 Box::new(move |cx| session.read(cx).scanning() || streaming(cx) || local(cx))
@@ -899,6 +904,10 @@ impl Root {
             }
             Destination::Radio => self.screens.radio.update(cx, |radio, cx| radio.reload(cx)),
             Destination::Library(_) => {
+                if Sonora::global(cx).session.read(cx).local_only() {
+                    self.screens.hub.update(cx, |hub, cx| hub.refresh(cx));
+                    return;
+                }
                 library.update(cx, |library, cx| {
                     library.reload(Shelf::Streaming, cx);
                     library.reload(Shelf::Local, cx);
@@ -1159,6 +1168,22 @@ impl Root {
             .home
             .update(cx, |view, cx| view.set_visible(home, cx));
         self.follow_settings(&destination, cx);
+        // The Local hub stands in for the library pages, so each row opens its own tab there.
+        if Sonora::global(cx).session.read(cx).local_only() {
+            let tab = match &destination {
+                Destination::Home | Destination::Hub => Some(HubTab::Home),
+                Destination::Library(tab) => Some(match *tab {
+                    router::LibraryTab::Songs => HubTab::Songs,
+                    router::LibraryTab::Albums => HubTab::Albums,
+                    router::LibraryTab::Artists => HubTab::Artists,
+                    router::LibraryTab::Playlists => HubTab::Playlists,
+                }),
+                _ => None,
+            };
+            if let Some(tab) = tab {
+                self.screens.hub.update(cx, |hub, cx| hub.select(tab, cx));
+            }
+        }
         if let Destination::Fullscreen = destination {
             self.view = RootView::Fullscreen;
             self.announce_fullscreen(true, cx);
@@ -1210,12 +1235,21 @@ impl Root {
                 radio.into()
             }
             Destination::Library(tab) => {
-                self.screens
-                    .library
-                    .update(cx, |library, cx| library.select(tab.into(), cx));
-                let library = self.screens.library.clone();
-                toolbar = Some(library.read(cx).toolbar());
-                library.into()
+                if Sonora::global(cx).session.read(cx).local_only() {
+                    // Moving between the library rows must not read every source again; the
+                    // hub keeps what it gathered, and Refresh under the title bar reads anew.
+                    if Sonora::global(cx).hub.read(cx).sections().is_empty() {
+                        self.screens.hub.update(cx, |hub, cx| hub.refresh(cx));
+                    }
+                    self.screens.hub.clone().into()
+                } else {
+                    self.screens
+                        .library
+                        .update(cx, |library, cx| library.select(tab.into(), cx));
+                    let library = self.screens.library.clone();
+                    toolbar = Some(library.read(cx).toolbar());
+                    library.into()
+                }
             }
             Destination::Album(id) => {
                 let (album, detail) = self.album(cx);

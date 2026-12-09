@@ -7,9 +7,12 @@
 use std::sync::Arc;
 
 use gpui::{Context, Entity, Task};
-use music::{Catalog, GenreItem, HomeFeed, MusicApi, Playlist, Shape, Track, TrackSource};
+use music::{
+    Album, Catalog, GenreItem, HomeFeed, ItemId, MusicApi, Playlist, SavedArtist, Shape, Track,
+    TrackSource,
+};
 
-use crate::{Io, Origin, Outcome, Playback, Session, Toasts, join};
+use crate::{Io, Origin, Outcome, Playback, Session, Toasts, Whence, join};
 
 /// How many cards one shelf of a source's recommendations shows in the hub.
 const SHELF_LIMIT: usize = 20;
@@ -29,6 +32,8 @@ pub struct HubSection {
     pub name: String,
     pub playlists: Vec<Playlist>,
     pub tracks: Vec<Track>,
+    pub albums: Vec<Album>,
+    pub artists: Vec<SavedArtist>,
     /// The source's home feed, shelf by shelf, which the Home tab draws above its playlists.
     pub shelves: Vec<HubShelf>,
     /// Why the source's playlists or library could not be read, if it failed.
@@ -134,19 +139,41 @@ impl Hub {
                         Shape::Catalog(_) => read.all_tracks().await,
                     }
                     .map_err(|error| format!("{error:#}"));
-                    Ok((playlists, tracks))
+                    let albums = match shape {
+                        Shape::Saved => read.saved_albums().await,
+                        Shape::Catalog(_) => read.all_albums().await,
+                    }
+                    .map_err(|error| format!("{error:#}"));
+                    let artists = match shape {
+                        Shape::Saved => read.saved_artists().await,
+                        Shape::Catalog(_) => read.all_artists().await,
+                    }
+                    .map_err(|error| format!("{error:#}"));
+                    Ok((playlists, tracks, albums, artists))
                 }))
                 .await;
                 homes.push((source.clone(), api, name.clone()));
                 this.update(cx, |this, cx| {
-                    let (playlists, tracks) = match loaded {
-                        Ok((playlists, tracks)) => (playlists, tracks),
-                        Err(error) => (Err(format!("{error:#}")), Err(format!("{error:#}"))),
+                    let (playlists, tracks, albums, artists) = match loaded {
+                        Ok((playlists, tracks, albums, artists)) => {
+                            (playlists, tracks, albums, artists)
+                        }
+                        Err(error) => {
+                            let error = format!("{error:#}");
+                            (
+                                Err(error.clone()),
+                                Err(error.clone()),
+                                Err(error.clone()),
+                                Err(error),
+                            )
+                        }
                     };
                     let error = playlists
                         .as_ref()
                         .err()
                         .or_else(|| tracks.as_ref().err())
+                        .or_else(|| albums.as_ref().err())
+                        .or_else(|| artists.as_ref().err())
                         .cloned();
                     let mut tracks = tracks.unwrap_or_default();
                     for track in &mut tracks {
@@ -158,6 +185,8 @@ impl Hub {
                         name,
                         playlists: playlists.unwrap_or_default(),
                         tracks,
+                        albums: albums.unwrap_or_default(),
+                        artists: artists.unwrap_or_default(),
                         shelves: Vec::new(),
                         error,
                     });
@@ -214,6 +243,35 @@ impl Hub {
         source: TrackSource,
         cx: &mut Context<Self>,
     ) {
+        self.play_collection(source, playlist.id, playlist.name, Whence::Playlist, cx);
+    }
+
+    /// Plays a provider album through the account that lists it, since its page is not wired to
+    /// the source yet.
+    pub fn play_album(&mut self, album: Album, source: TrackSource, cx: &mut Context<Self>) {
+        self.play_collection(source, album.id, album.name, Whence::Album, cx);
+    }
+
+    /// Plays a provider artist's tracks through the account that lists it, for the same reason.
+    pub fn play_artist(
+        &mut self,
+        artist: SavedArtist,
+        source: TrackSource,
+        cx: &mut Context<Self>,
+    ) {
+        self.play_collection(source, artist.id, artist.name, Whence::Artist, cx);
+    }
+
+    /// Fetches one collection through `source` and starts it here, stamping every song with the
+    /// account that knows it.
+    fn play_collection(
+        &mut self,
+        source: TrackSource,
+        id: ItemId,
+        name: String,
+        whence: Whence,
+        cx: &mut Context<Self>,
+    ) {
         let Some(slug) = source.provider_slug().map(str::to_owned) else {
             return;
         };
@@ -223,27 +281,33 @@ impl Hub {
         };
         let playback = self.playback.clone();
         let io = self.io.clone();
-        let name = playlist.name;
-        let id = playlist.id;
-        let requested = source;
         self.playing = Some(cx.spawn(async move |this, cx| {
-            let fetch_id = id.clone();
-            let listed =
-                join(io.spawn(async move { api.playlist_tracks(fetch_id.as_str()).await })).await;
+            let fetch_id = id.as_str().to_owned();
+            let listed = join(io.spawn(async move {
+                match whence {
+                    Whence::Playlist => api.playlist_tracks(&fetch_id).await,
+                    Whence::Album => api.album_tracks(&fetch_id).await,
+                    Whence::Artist => api.artist_tracks(&fetch_id).await,
+                    _ => anyhow::bail!("the hub plays no other collection"),
+                }
+            }))
+            .await;
             match listed {
                 Ok(mut tracks) => {
                     for track in &mut tracks {
-                        track
-                            .meta
-                            .edit(|meta| meta.source = Some(requested.clone()));
+                        track.meta.edit(|meta| meta.source = Some(source.clone()));
                     }
-                    let origin = Origin::playlist(id).named(name);
+                    let origin = match whence {
+                        Whence::Album => Origin::album(id).named(name),
+                        Whence::Artist => Origin::artist(id).named(name),
+                        _ => Origin::playlist(id).named(name),
+                    };
                     playback.update(cx, |playback, cx| {
                         playback.start_any(tracks, Some(origin), cx)
                     });
                 }
                 Err(error) => {
-                    log::warn!("hub: cannot read a playlist: {error:#}");
+                    log::warn!("hub: cannot read a collection: {error:#}");
                     this.update(cx, |_this, cx| {
                         Toasts::with_detail(
                             Outcome::Failed,
