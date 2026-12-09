@@ -11,6 +11,8 @@
 > [!NOTE]
 > Sonora Remix is an experimental, personal fork of [Sonora](https://github.com/sonorahq/sonora). It is not affiliated with or endorsed by the Sonora project, Spotify or YouTube. It is not a piracy tool and does not bypass subscriptions or DRM.
 
+**Download:** the latest Windows portable build is on the [Releases](https://github.com/jaimepa17/sonora-remix/releases) page. Other platforms build from source.
+
 ## Why this fork
 
 Sonora is built around profiles. You sign into one provider at a time, and that provider's library, home, search and queue become the app. For many listeners that is exactly the right model. It is not the model we want.
@@ -132,6 +134,21 @@ The Android app would reuse those crates through a Rust core, while its UI and p
 4. **Mixed playlists and sync.** The full Sonora Remix model on the phone, with optional Sessions sync.
 
 There is no ETA. The desktop fork comes first; the Android app is the next major chapter, and it will be developed in the open when it starts.
+
+## Install
+
+### Windows
+
+Download the latest `sonora-remix-...-windows-x64.zip` from [Releases](https://github.com/jaimepa17/sonora-remix/releases), unzip it anywhere and run `sonora-remix.exe`. It is portable; there is no installer and nothing is written outside the app's own folders.
+
+- Windows 10 or 11 with WebView2 (included in current Windows builds).
+- Spotify playback requires Spotify Premium. YouTube Music uses the account you sign in with.
+- Data and settings live in `%LOCALAPPDATA%\sonora-remix` and `%APPDATA%\sonora-remix`.
+- It does not read or replace Sonora's library, sessions or settings. Both apps can be installed side by side.
+
+### macOS and Linux
+
+Build from source with the instructions below. The fork does not publish packaged builds for those platforms yet.
 
 ## Building
 
