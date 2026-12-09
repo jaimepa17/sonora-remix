@@ -9,7 +9,7 @@ use gpui::{App, Context, Entity, Task};
 use music::link::{self, Linked};
 use music::{
     Album, ArtistRef, Found, ItemId, MusicApi, Playlist, RadioStation, SavedArtist, SearchPart,
-    Track, TrackId,
+    Track, TrackId, TrackSource,
 };
 use serde::{Deserialize, Serialize};
 use tokio::task::AbortHandle;
@@ -113,6 +113,15 @@ impl Hit {
         }
     }
 
+    /// The account or folder a song hit plays from, when the search gathered more than one
+    /// source. A hit from a single-provider search carries none and plays through that account.
+    pub fn source(&self) -> Option<TrackSource> {
+        match self {
+            Hit::Song(track) => track.meta.source.clone(),
+            Hit::Artist(_) | Hit::Album(_) | Hit::Playlist(_) | Hit::Station(_) => None,
+        }
+    }
+
     /// Whether the hit is something of the music folder.
     pub fn is_local(&self) -> bool {
         match self {
@@ -143,7 +152,12 @@ impl Hit {
         let sonora = Sonora::global(cx);
         let session = sonora.session.read(cx);
         let slug = match self {
-            Hit::Song(track) => track.id.as_ref().and_then(|id| session.track_slug(id)),
+            Hit::Song(track) => track
+                .meta
+                .source
+                .as_ref()
+                .and_then(TrackSource::provider_slug)
+                .or_else(|| track.id.as_ref().and_then(|id| session.track_slug(id))),
             Hit::Artist(artist) => artist.id.as_ref().and_then(|id| session.slug_for(id)),
             Hit::Album(album) => session.slug_for(&album.id),
             Hit::Playlist(list) => session.slug_for(&list.id),
@@ -169,9 +183,15 @@ impl Hit {
     }
 
     /// What the listener chose out of searches on the providers signed in now, newest first.
+    /// The Local hub searches every live account, so their picks come back too.
     pub fn recent(cx: &App) -> Vec<Hit> {
         let sonora = Sonora::global(cx);
-        let slugs = sonora.session.read(cx).active_slugs();
+        let session = sonora.session.read(cx);
+        let mut slugs = match session.local_only() {
+            true => session.live_slugs().collect::<Vec<_>>(),
+            false => Vec::new(),
+        };
+        slugs.extend(session.active_slugs());
         sonora.settings.read(cx).picks(&slugs)
     }
 }
@@ -329,6 +349,9 @@ pub struct Search {
     io: Io,
     task: Option<Task<()>>,
     faces: Option<Task<()>>,
+    /// How many sources the last ask searched, so the Local hub asks again once more accounts
+    /// finish coming back.
+    live_sources: usize,
 }
 
 impl Search {
@@ -360,8 +383,24 @@ impl Search {
 
         cx.observe(&library, |this, _, cx| this.rank(cx)).detach();
         cx.observe(&stations, |this, _, cx| this.rank(cx)).detach();
+        // A search typed before the stored accounts come back reads only the sources live at
+        // the time. Each account notifies the session as it lands, and the query asks again.
+        cx.observe(&session, |this, _, cx| {
+            let session = this.session.read(cx);
+            if !session.local_only() || this.loading || this.query.is_empty() {
+                return;
+            }
+            let available =
+                session.live_slugs().count() + usize::from(session.local_client().is_some());
+            if available > this.live_sources {
+                this.served = None;
+                let query = this.query.clone();
+                this.ask(&query, cx);
+            }
+        })
+        .detach();
 
-        Self {
+        let search = Self {
             query: String::new(),
             served: None,
             matching: String::new(),
@@ -379,7 +418,9 @@ impl Search {
             io,
             task: None,
             faces: None,
-        }
+            live_sources: 0,
+        };
+        search
     }
 
     /// Delivers early provider results to the full search page's columns.
@@ -476,13 +517,18 @@ impl Search {
 
         self.rank(cx);
 
+        // The Local hub searches every connected source at once, and stamps each song with the
+        // source it plays from. A pasted link still resolves against the one account it names.
+        let local = self.session.read(cx).local_only();
+        if local && linked.is_none() {
+            return self.multi_ask(query, cx);
+        }
+
         let Some(client) = self.session.read(cx).browsing_client() else {
             self.loading = false;
             cx.notify();
             return;
         };
-        // an offline run searches the local files, which say nothing about the network
-        let local = self.session.read(cx).local_only();
 
         if let Some((slug, _)) = &linked
             && self.session.read(cx).provider_slug() != Some(*slug)
@@ -622,6 +668,132 @@ impl Search {
                 this.error =
                     (!trouble.is_empty() && this.catalog.is_empty()).then(|| trouble.join(" · "));
                 this.rank(cx);
+            })
+            .ok();
+        }));
+    }
+
+    /// Searches every connected source at once for the Local hub. Each song carries the source
+    /// it plays from, so a hit starts through the account that knows it. Provider collections
+    /// are left out until their pages open through the source that owns them.
+    fn multi_ask(&mut self, query: String, cx: &mut Context<Self>) {
+        let sources: Vec<(TrackSource, Arc<dyn MusicApi>)> = {
+            let session = self.session.read(cx);
+            let mut sources = Vec::new();
+            if let Some(local) = session.local_client() {
+                sources.push((TrackSource::Local, local));
+            }
+            let mut live: Vec<&'static str> = session.live_slugs().collect();
+            live.sort_by_key(|slug| session.name_for_slug(slug).unwrap_or(slug));
+            for slug in live {
+                if let Some(client) = session.client_for_slug(slug) {
+                    sources.push((TrackSource::provider(slug), client));
+                }
+            }
+            sources
+        };
+
+        if sources.is_empty() {
+            self.loading = false;
+            cx.notify();
+            return;
+        }
+        self.live_sources = sources.len();
+        self.loading = true;
+        cx.notify();
+
+        let io = self.io.clone();
+        self.task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DEBOUNCE).await;
+            let asked = query.clone();
+            let mut catalog = Catalog::default();
+            let mut trouble = Vec::new();
+
+            for (source, client) in sources {
+                let name = source.text().to_owned();
+                let read = client.clone();
+                let text = asked.clone();
+                let found = join(
+                    io.spawn(async move { Ok::<_, anyhow::Error>(read.search_all(&text).await) }),
+                )
+                .await;
+                let found = match found {
+                    Ok(found) => found,
+                    Err(error) => {
+                        log::warn!("search: cannot reach {name}: {error:#}");
+                        trouble.push(format!("{error:#}"));
+                        continue;
+                    }
+                };
+
+                let Found {
+                    tracks,
+                    albums,
+                    playlists,
+                    artists,
+                } = found;
+                match tracks {
+                    Ok(mut tracks) => {
+                        let found = tracks.len();
+                        for track in &mut tracks {
+                            track.meta.edit(|meta| meta.source = Some(source.clone()));
+                        }
+                        log::debug!("search: {name} answered {found} songs");
+                        catalog.tracks.extend(tracks);
+                    }
+                    Err(error) => {
+                        log::warn!("search: {name}: {error:#}");
+                        trouble.push(format!("{error:#}"));
+                    }
+                }
+                // Only the music folder opens its albums, artists and playlists here yet.
+                if !source.is_local() {
+                    continue;
+                }
+                match albums {
+                    Ok(rows) => catalog.albums.extend(rows),
+                    Err(error) => {
+                        log::warn!("search: {name}: {error:#}");
+                        trouble.push(format!("{error:#}"));
+                    }
+                }
+                match playlists {
+                    Ok(rows) => catalog.playlists.extend(rows),
+                    Err(error) => {
+                        log::warn!("search: {name}: {error:#}");
+                        trouble.push(format!("{error:#}"));
+                    }
+                }
+                match artists {
+                    Ok(rows) => catalog.artists.extend(rows),
+                    Err(error) => {
+                        log::warn!("search: {name}: {error:#}");
+                        trouble.push(format!("{error:#}"));
+                    }
+                }
+            }
+
+            this.update(cx, |this, cx| {
+                if this.query != query {
+                    return;
+                }
+                this.loading = false;
+                this.catalog = catalog;
+                this.served = trouble.is_empty().then(|| query.clone());
+                trouble.dedup();
+                this.error =
+                    (!trouble.is_empty() && this.catalog.is_empty()).then(|| trouble.join(" · "));
+                this.rank(cx);
+
+                let available = {
+                    let session = this.session.read(cx);
+                    session.live_slugs().count() + usize::from(session.local_client().is_some())
+                };
+                if available > this.live_sources {
+                    this.served = None;
+                    let again = this.query.clone();
+                    this.ask(&again, cx);
+                }
             })
             .ok();
         }));

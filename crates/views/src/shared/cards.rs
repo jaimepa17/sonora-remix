@@ -3,6 +3,7 @@ use gpui::{App, ElementId, Entity, FontWeight, SharedString, div};
 use i18n::t;
 use music::{
     Album, ArtistRef, Genre, GenreItem, ItemId, Playlist, ReleaseType, SavedArtist, Track,
+    TrackSource,
 };
 use router::{Destination, navigate};
 use state::{Folder, Origin, Playback, Sonora};
@@ -492,6 +493,18 @@ pub(crate) fn marked_local(card: Card, local: bool) -> Card {
     match local {
         true => card.mark(crate::shared::blend::LOCAL_MARK, t!("song-local")),
         false => card,
+    }
+}
+
+/// Badges `card` with the account or folder its song plays from, for a search that gathers
+/// every connected source on the Local hub.
+pub(crate) fn marked_source(card: Card, source: &TrackSource) -> Card {
+    match source {
+        TrackSource::Local => card.mark(crate::shared::blend::LOCAL_MARK, t!("song-local")),
+        TrackSource::Provider(slug) => card.mark(
+            crate::shared::marks::ProviderMark::of(slug).logo(),
+            t!("song-source", source = music::credentials::kind(slug)),
+        ),
     }
 }
 

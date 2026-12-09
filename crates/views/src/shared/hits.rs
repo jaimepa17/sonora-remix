@@ -4,7 +4,7 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Entity, SharedString, div};
 use i18n::t;
-use music::TrackId;
+use music::{TrackId, TrackSource};
 use router::{Destination, navigate};
 use state::{Hit, Kind, Origin, Playback, Sonora};
 use ui::{ActiveTheme as _, Card, InlineLink, InlineLinks, Pinnable, Text, Theme, clock, tabular};
@@ -105,8 +105,19 @@ impl HitCard for Hit {
                 .when(current, |card| card.tint(theme.primary)),
         };
 
-        cards::marked_local(card, local)
-            .meta(meta)
+        let card = cards::marked_local(card, local);
+        // A search gathering several sources badges every song with the one it plays from.
+        let card = match self.source() {
+            Some(source)
+                if source.provider_slug().is_some()
+                    || Sonora::global(cx).session.read(cx).local_only() =>
+            {
+                cards::marked_source(card, &source)
+            }
+            _ => card,
+        };
+
+        card.meta(meta)
             .when_some(self.pin(), Pinnable::pin)
             .when(compact, Card::tucked)
             // The mixed list tags each row with its kind, which the card's name leaves out.
@@ -145,7 +156,12 @@ impl HitActions for Hit {
     fn enter(&self, playback: &Entity<Playback>, cx: &mut App) {
         self.remember(cx);
         match self {
-            Hit::Song(track) => playback.update(cx, |playback, cx| playback.play_radio(track, cx)),
+            // A song a multi-source search found plays through its own source; one from the
+            // active account keeps starting its radio.
+            Hit::Song(track) => match self.source() {
+                Some(_) => playback.update(cx, |playback, cx| playback.play(track, cx)),
+                None => playback.update(cx, |playback, cx| playback.play_radio(track, cx)),
+            },
             Hit::Station(station) => tune_all(&station.track(), cx),
             _ => self.open_page(cx),
         }
@@ -156,10 +172,14 @@ impl HitActions for Hit {
         let current = self
             .plays()
             .is_some_and(|id| Some(id) == playback_status(playback, cx).0);
+        let direct = self.source();
         match self {
             Hit::Song(track) => playback.update(cx, |playback, cx| match current {
                 true => playback.toggle_play(cx),
-                false => playback.play_radio(track, cx),
+                false => match direct {
+                    Some(_) => playback.play(track, cx),
+                    None => playback.play_radio(track, cx),
+                },
             }),
             Hit::Station(station) => match current {
                 true => playback.update(cx, |playback, cx| playback.toggle_play(cx)),
@@ -269,8 +289,22 @@ fn subtitle(hit: &Hit, place: usize, compact: bool, theme: &Theme) -> AnyElement
     };
 
     let links = InlineLinks::artists(id, artists, fallback, muted).truncate();
+    // A search that gathers several sources names the one a song plays from after the album.
+    let source = hit.source().map(|source| match source {
+        TrackSource::Local => t!("song-local"),
+        TrackSource::Provider(slug) => SharedString::from(music::credentials::kind(&slug)),
+    });
     if !compact {
-        return links.into_any_element();
+        return div()
+            .flex()
+            .min_w_0()
+            .gap_1()
+            .child(links)
+            .when_some(source, |this, source| {
+                this.child(div().flex_none().child(BULLET))
+                    .child(div().flex_none().text_color(muted).child(source))
+            })
+            .into_any_element();
     }
 
     let album = match hit {
@@ -298,6 +332,10 @@ fn subtitle(hit: &Hit, place: usize, compact: bool, theme: &Theme) -> AnyElement
         .child(links)
         .when_some(album, |this, album| {
             this.child(div().flex_none().child(BULLET)).child(album)
+        })
+        .when_some(source, |this, source| {
+            this.child(div().flex_none().child(BULLET))
+                .child(div().flex_none().text_color(muted).child(source))
         })
         .into_any_element()
 }
