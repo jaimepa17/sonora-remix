@@ -21,7 +21,7 @@ use crate::item;
 /// shapes are kept apart and joined in `into_command`.
 #[derive(Parser)]
 #[command(
-    name = "sonora",
+    name = brand::USER_AGENT,
     about = "A native, familiar music streaming client",
     override_usage = "sonora [FILE_OR_LINK]...\n       sonora [--json] <COMMAND>",
     disable_help_subcommand = true,

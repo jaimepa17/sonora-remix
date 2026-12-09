@@ -10,6 +10,7 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/sonorahq/sonora"
 
 [workspace.dependencies]
+brand = { path = "crates/brand" }
 num-bigint = "0.5"
 shannon = "0.2"
 tokio-util = { version = "0.7", features = ["codec"] }

@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "sonora-remix"
+path = "src/main.rs"
+
 [features]
 # the gpui frame overlay and repaint wash, off in normal builds
 profiler = ["gpui/profiler"]
@@ -14,6 +18,7 @@ runtime-shaders = ["gpui_platform/runtime_shaders"]
 
 [dependencies]
 anyhow.workspace = true
+brand.workspace = true
 bytes.workspace = true
 cli.workspace = true
 dirs.workspace = true

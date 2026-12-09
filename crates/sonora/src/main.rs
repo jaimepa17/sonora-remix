@@ -157,7 +157,7 @@ fn main() -> ExitCode {
         let local_provider: Arc<dyn music::MusicProvider> = Arc::new(local::LocalProvider::new(
             dirs::cache_dir()
                 .unwrap_or_else(std::env::temp_dir)
-                .join("sonora"),
+                .join(brand::DIR),
             database.clone(),
             storage::Cache::standard(),
         ));
@@ -444,7 +444,7 @@ fn open_window(cx: &mut App) {
             display_id,
             window_background: background,
             titlebar: Some(TitlebarOptions {
-                title: Some("Sonora".into()),
+                title: Some(brand::NAME.into()),
                 appears_transparent: true,
                 traffic_light_position: Some(traffic_lights),
             }),

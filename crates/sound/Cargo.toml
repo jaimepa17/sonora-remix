@@ -9,6 +9,7 @@ license.workspace = true
 aes = { workspace = true, features = ["zeroize"] }
 anyhow.workspace = true
 ardftsrc.workspace = true
+brand.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
 cpal.workspace = true

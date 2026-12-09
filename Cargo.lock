@@ -937,6 +937,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "brand"
+version = "0.53.0"
+
+[[package]]
 name = "built"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1207,6 +1211,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 name = "cli"
 version = "0.53.0"
 dependencies = [
+ "brand",
  "clap",
  "clap_complete",
  "serde",
@@ -4138,6 +4143,7 @@ version = "0.53.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "brand",
  "dirs 7.0.0",
  "engine",
  "fastrand",
@@ -4551,6 +4557,7 @@ version = "0.53.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "brand",
  "bytes",
  "dirs 7.0.0",
  "futures",
@@ -7285,6 +7292,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.23.1",
+ "brand",
  "dirs 7.0.0",
  "flate2",
  "futures",
@@ -7308,6 +7316,7 @@ dependencies = [
  "anyhow",
  "apple",
  "block2 0.6.2",
+ "brand",
  "bytes",
  "cli",
  "deezer",
@@ -7368,6 +7377,7 @@ dependencies = [
  "anyhow",
  "ardftsrc",
  "async-trait",
+ "brand",
  "bytes",
  "cpal",
  "ctr",
@@ -7523,6 +7533,7 @@ dependencies = [
  "ashpd",
  "async-trait",
  "base64 0.23.1",
+ "brand",
  "cli",
  "dirs 7.0.0",
  "discord-rich-presence",
@@ -7573,6 +7584,7 @@ name = "storage"
 version = "0.53.0"
 dependencies = [
  "anyhow",
+ "brand",
  "dirs 7.0.0",
  "log",
  "rusqlite",
@@ -9113,6 +9125,7 @@ version = "0.53.0"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
+ "brand",
  "dirs 7.0.0",
  "libc",
  "log",
@@ -9377,6 +9390,7 @@ name = "widevine"
 version = "0.53.0"
 dependencies = [
  "anyhow",
+ "brand",
  "cc",
  "dirs 7.0.0",
  "flate2",

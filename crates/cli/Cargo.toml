@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+brand.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 serde.workspace = true

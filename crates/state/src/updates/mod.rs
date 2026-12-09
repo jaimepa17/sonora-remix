@@ -288,7 +288,7 @@ impl Updates {
     /// Whether this copy can look for updates at all. A nightly a package manager installed
     /// follows the package manager instead.
     pub fn can_check(&self) -> bool {
-        updates_itself() || Channel::running() == Channel::Stable
+        brand::UPDATES && (updates_itself() || Channel::running() == Channel::Stable)
     }
 
     /// Looks for a newer build now because the listener asked, even with update checks turned
@@ -463,6 +463,9 @@ impl Updates {
     /// background and only shown once it is ready. A look while another runs, or while an
     /// update waits for the next start, does nothing.
     fn look(&mut self, asked: bool, cx: &mut Context<Self>) {
+        if !brand::UPDATES {
+            return;
+        }
         let channel = match updates_itself() {
             true => self.channel,
             false if Channel::running() == Channel::Stable => Channel::Stable,
