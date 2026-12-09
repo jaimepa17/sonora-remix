@@ -18,7 +18,7 @@ use crate::shared::cards;
 use crate::shared::hero::{HeroMetaStrip, PageHero};
 use crate::shared::marks::ProviderMark;
 use crate::shared::page::Page;
-use crate::shared::tracks::{LIBRARY_COLUMNS, TrackSource as TableSource, TrackTable as _, Tracks};
+use crate::shared::tracks::{HUB_COLUMNS, TrackSource as TableSource, TrackTable as _, Tracks};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HubTab {
@@ -63,7 +63,7 @@ impl HubView {
         let table = cx.new(|cx| {
             let menu = cx.new(|_| Scrollbar::inset().watching(id));
             let source = TableSource::new(
-                LIBRARY_COLUMNS,
+                HUB_COLUMNS,
                 HubTracks(hub.clone()),
                 playback.clone(),
                 menu,
@@ -395,14 +395,10 @@ impl HubView {
                     .flex_col()
                     .gap_4()
                     .child(heading)
-                    .when_some(section.error.clone(), |this, _| {
-                        this.child(
-                            Label::new(t!("hub-source-failed"))
-                                .vacant()
-                                .status(("hub-source-failed", index)),
-                        )
+                    .when_some(section.albums_error.clone(), |this, _| {
+                        this.child(source_failed(index))
                     })
-                    .when(count == 0 && section.error.is_none(), |this| {
+                    .when(count == 0 && section.albums_error.is_none(), |this| {
                         this.child(
                             Label::new(t!("hub-no-albums"))
                                 .vacant()
@@ -501,14 +497,10 @@ impl HubView {
                     .flex_col()
                     .gap_4()
                     .child(heading)
-                    .when_some(section.error.clone(), |this, _| {
-                        this.child(
-                            Label::new(t!("hub-source-failed"))
-                                .vacant()
-                                .status(("hub-source-failed", index)),
-                        )
+                    .when_some(section.artists_error.clone(), |this, _| {
+                        this.child(source_failed(index))
                     })
-                    .when(count == 0 && section.error.is_none(), |this| {
+                    .when(count == 0 && section.artists_error.is_none(), |this| {
                         this.child(
                             Label::new(t!("hub-no-artists"))
                                 .vacant()
@@ -614,11 +606,7 @@ impl HubView {
                         this.child(local_controls(index, cx))
                     })
                     .when_some(section.error.clone(), |this, _| {
-                        this.child(
-                            Label::new(t!("hub-source-failed"))
-                                .vacant()
-                                .status(("hub-source-failed", index)),
-                        )
+                        this.child(source_failed(index))
                     })
                     .when(count == 0 && section.error.is_none(), |this| {
                         this.child(
@@ -807,6 +795,30 @@ fn source_artist_card(
                 hub.play_artist(play_artist.clone(), play_source.clone(), cx)
             });
         })
+}
+
+/// A source whose library could not be read: what happened, and the way to its accounts so an
+/// expired sign-in can be renewed without leaving the hub.
+fn source_failed(index: usize) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .flex_wrap()
+        .child(
+            Label::new(t!("hub-source-failed"))
+                .vacant()
+                .status(("hub-source-failed", index)),
+        )
+        .child(
+            Button::new(("hub-source-accounts", index))
+                .ghost()
+                .small()
+                .icon("icons/user-round.svg")
+                .label(t!("account-manage"))
+                .on_click(|_, _, cx| navigate(Destination::Settings(SettingsPage::Accounts), cx)),
+        )
+        .into_any_element()
 }
 
 /// A recommended song of a source. Pressing it plays it through the account that listed it,

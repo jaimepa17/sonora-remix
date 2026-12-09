@@ -169,6 +169,7 @@ column-index = #
 column-title = Title
 column-artist = Artist
 column-album = Album
+column-source = Source
 column-genre = Genre
 column-date-added = Date added
 column-date-liked = Date liked

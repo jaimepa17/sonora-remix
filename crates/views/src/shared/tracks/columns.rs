@@ -11,6 +11,7 @@ pub(crate) enum TrackField {
     Title,
     Artists,
     Album,
+    Source,
     Genre,
     AddedAt,
     LikedAt,
@@ -63,6 +64,16 @@ const ALBUM: ColumnSpec<TrackField> = ColumnSpec {
     header: "column-album",
     width: Width::Fill(0.273),
     rank: SPARE,
+    ..COLUMN
+};
+
+/// The account or music folder a song plays from, for the hub's table that gathers every source.
+const SOURCE: ColumnSpec<TrackField> = ColumnSpec {
+    field: TrackField::Source,
+    key: "source",
+    header: "column-source",
+    width: Width::Fixed(FILED),
+    rank: HANDY,
     ..COLUMN
 };
 
@@ -169,6 +180,11 @@ const RANDOM: ColumnSpec<TrackField> = ColumnSpec {
 
 pub(crate) const LIBRARY_COLUMNS: &[ColumnSpec<TrackField>] = &[
     INDEX, COVER, TITLE, ARTISTS, ALBUM, GENRE, ADDED_AT, DURATION,
+];
+
+/// The Local hub's songs, which alone mix accounts and so name the one each row plays from.
+pub(crate) const HUB_COLUMNS: &[ColumnSpec<TrackField>] = &[
+    INDEX, COVER, TITLE, ARTISTS, ALBUM, SOURCE, GENRE, ADDED_AT, DURATION,
 ];
 
 /// The songs of the library page, which alone can date the favorites apart from the catalog.

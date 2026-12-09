@@ -148,6 +148,7 @@ column-index = N.º
 column-title = Título
 column-artist = Artista
 column-album = Álbum
+column-source = Fuente
 column-genre = Género
 column-date-added = Fecha de adición
 column-date-liked = Fecha en Favoritos

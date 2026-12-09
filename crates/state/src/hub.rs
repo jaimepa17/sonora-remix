@@ -36,8 +36,12 @@ pub struct HubSection {
     pub artists: Vec<SavedArtist>,
     /// The source's home feed, shelf by shelf, which the Home tab draws above its playlists.
     pub shelves: Vec<HubShelf>,
-    /// Why the source's playlists or library could not be read, if it failed.
+    /// Why the source's playlists or songs could not be read, if it failed.
     pub error: Option<String>,
+    /// Why the source's albums could not be read, kept apart so a failed artist list does not
+    /// mark the album tab, and the other way round.
+    pub albums_error: Option<String>,
+    pub artists_error: Option<String>,
 }
 
 /// Everything the Local hub shows: the playlists and songs of every connected source.
@@ -172,9 +176,18 @@ impl Hub {
                         .as_ref()
                         .err()
                         .or_else(|| tracks.as_ref().err())
-                        .or_else(|| albums.as_ref().err())
-                        .or_else(|| artists.as_ref().err())
                         .cloned();
+                    let albums_error = albums.as_ref().err().cloned();
+                    let artists_error = artists.as_ref().err().cloned();
+                    if let Some(error) = &error {
+                        log::warn!("hub: cannot read {}'s library: {error}", source.text());
+                    }
+                    if let Some(error) = &albums_error {
+                        log::warn!("hub: cannot read {}'s albums: {error}", source.text());
+                    }
+                    if let Some(error) = &artists_error {
+                        log::warn!("hub: cannot read {}'s artists: {error}", source.text());
+                    }
                     let mut tracks = tracks.unwrap_or_default();
                     for track in &mut tracks {
                         track.meta.edit(|meta| meta.source = Some(source.clone()));
@@ -189,6 +202,8 @@ impl Hub {
                         artists: artists.unwrap_or_default(),
                         shelves: Vec::new(),
                         error,
+                        albums_error,
+                        artists_error,
                     });
                     cx.notify();
                 })

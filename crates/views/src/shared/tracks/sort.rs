@@ -39,6 +39,13 @@ pub(super) fn by_field(
         TrackField::Duration => ranked(rows, direction, |row| {
             tracks.get(row).map(|track| track.duration)
         }),
+        TrackField::Source => ranked(rows, direction, |row| {
+            tracks
+                .get(row)
+                .and_then(|track| track.meta.source.as_ref())
+                .map(|source| fold(source.text()))
+                .unwrap_or_default()
+        }),
         TrackField::Index | TrackField::Cover | TrackField::LikedAt | TrackField::Random => {
             ranked(rows, direction, |row| row)
         }

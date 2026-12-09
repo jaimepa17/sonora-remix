@@ -14,6 +14,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Searching on the Local hub asks every connected source at once, names the source each song plays from, and starts it through that source.
 - Add single audio files, not only folders, to the local library, and curate the list from the Local Files section.
 - The library rows for songs, albums, artists and playlists open the Local hub's section for every connected source instead of the music folder alone.
+- The Local hub's songs table names the source each row plays from in a column of its own.
+- A source whose library fails to load shows the reason and a way to manage its accounts.
 
 ### Changed
 

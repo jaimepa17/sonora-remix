@@ -22,23 +22,23 @@ use gpui::{
     AnyElement, App, Context, ElementId, Entity, HighlightStyle, Hsla, InteractiveElement as _,
     IntoElement as _, ParentElement as _, SharedString, Styled as _, WeakEntity, div,
 };
-use music::{Album, Arrival, ArtistRef, Track, TrackId};
+use music::{Album, Arrival, ArtistRef, Track, TrackId, TrackSource as MusicSource};
 use router::Destination;
 use state::{
     ArtistDetail, Detail, History, Library, LibraryPart, Network, Origin, Playback, Progress,
     Reorder, Shelf, Sonora,
 };
 use ui::{
-    ArrowRing, Button, Cell, ColumnSpec, DragOrigin, Menu, Metrics, Pending, Pin, ROW_GROUP,
-    RowMoves, Scrollbar, Sort, TableSource, TableState, Text,
+    ArrowRing, Badge, Button, Cell, ClippedText, ColumnSpec, DragOrigin, Menu, Metrics, Pending,
+    Pin, ROW_GROUP, RowMoves, Scrollbar, Sort, TableSource, TableState, Text,
 };
 
 use crate::shared::blend::{Joined, Reach};
 use crate::shared::pins::{Pinned as _, origin_tag};
 
 pub(crate) use columns::{
-    HISTORY_COLUMNS, LIBRARY_COLUMNS, SONGS_COLUMNS, STATION_COLUMNS, TrackField, album_columns,
-    artist_columns, playlist_columns,
+    HISTORY_COLUMNS, HUB_COLUMNS, LIBRARY_COLUMNS, SONGS_COLUMNS, STATION_COLUMNS, TrackField,
+    album_columns, artist_columns, playlist_columns,
 };
 pub(crate) use sieve::TrackSieve;
 pub(crate) use sort::initial;
@@ -984,6 +984,7 @@ impl TableSource for TrackSource {
         let any = match field {
             TrackField::Artists => tracks.iter().any(|track| !track.artists.is_empty()),
             TrackField::Album => tracks.iter().any(|track| !track.album.is_empty()),
+            TrackField::Source => tracks.iter().any(|track| track.meta.source.is_some()),
             TrackField::Genre => tracks.iter().any(|track| !track.genres.is_empty()),
             TrackField::AddedAt => tracks
                 .iter()
@@ -1184,6 +1185,30 @@ impl TableSource for TrackSource {
             TrackField::Title => self.title_cell(&cell, track, title, detail, cx),
             TrackField::Artists => self.artist_cell(&cell, track, detail),
             TrackField::Album => self.album_cell(&cell, track, detail, cx),
+            TrackField::Source => match track.meta.source.clone() {
+                Some(source) => {
+                    let (mark, name) = match &source {
+                        MusicSource::Local => (crate::shared::blend::LOCAL_MARK, t!("song-local")),
+                        MusicSource::Provider(slug) => (
+                            crate::shared::marks::ProviderMark::of(slug).logo(),
+                            match Sonora::global(cx).session.read(cx).name_for_slug(slug) {
+                                Some(name) => SharedString::from(name),
+                                None => SharedString::from(music::credentials::kind(slug)),
+                            },
+                        ),
+                    };
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .min_w_0()
+                        .text_color(detail)
+                        .child(Badge::icon(mark))
+                        .child(ClippedText::new(("source", cell.row), name))
+                        .into_any_element()
+                }
+                None => cell.frame().into_any_element(),
+            },
             TrackField::Genre => TextCell::new(&cell, track.genres.join(", "))
                 .text_color(detail)
                 .into_any_element(),
