@@ -46,7 +46,8 @@ use crate::shells::Shell;
 use crate::shells::workspace::Workspace;
 use crate::{
     Adaptive, ArtistView, DetailView, EqualizerView, FolderView, FullscreenView, GenreView,
-    HistoryView, HomeView, LibraryView, LoginView, ReleasesView, SettingsView, SongView, UserView,
+    HistoryView, HomeView, HubView, LibraryView, LoginView, ReleasesView, SettingsView, SongView,
+    UserView,
 };
 
 /// How much smaller than its size the fullscreen player starts as it opens, zooming up to fill
@@ -60,6 +61,7 @@ const TOAST_LAYER: usize = 1;
 
 struct Screens {
     home: Entity<HomeView>,
+    hub: Entity<HubView>,
     history: Entity<HistoryView>,
     releases: Entity<ReleasesView>,
     customize: Entity<CustomizeView>,
@@ -292,6 +294,8 @@ impl Root {
         let home = cx.new(|cx| HomeView::new(home_state, playback.clone(), cx));
         let history = Sonora::global(cx).history.clone();
         let history = cx.new(|cx| HistoryView::new(history, playback.clone(), window, cx));
+        let hub =
+            cx.new(|cx| HubView::new(Sonora::global(cx).hub.clone(), playback.clone(), window, cx));
         let releases = Sonora::global(cx).releases.clone();
         let releases = cx.new(|cx| ReleasesView::new(releases, playback.clone(), cx));
         let radio = cx.new(|cx| RadioView::new(playback.clone(), window, cx));
@@ -454,6 +458,7 @@ impl Root {
             parted: None,
             screens: Screens {
                 home,
+                hub,
                 history,
                 releases,
                 customize,
@@ -807,6 +812,10 @@ impl Root {
                 let home = self.screens.home.clone();
                 Box::new(move |cx| home.read(cx).is_loading(cx))
             }
+            Destination::Hub => {
+                let hub = Sonora::global(cx).hub.clone();
+                Box::new(move |cx| hub.read(cx).is_loading())
+            }
             Destination::History => {
                 let history = Sonora::global(cx).history.clone();
                 Box::new(move |cx| matches!(history.read(cx).state(), HistoryState::Loading))
@@ -867,6 +876,7 @@ impl Root {
         let library = Sonora::global(cx).library.clone();
         match destination {
             Destination::Home => self.screens.home.update(cx, |home, cx| home.refresh(cx)),
+            Destination::Hub => self.screens.hub.update(cx, |hub, cx| hub.refresh(cx)),
             Destination::History => {
                 let history = Sonora::global(cx).history.clone();
                 history.update(cx, |history, cx| history.reload(cx));
@@ -1160,6 +1170,10 @@ impl Root {
         let content: AnyView = match destination {
             Destination::Fullscreen => return,
             Destination::Home => self.screens.home.clone().into(),
+            Destination::Hub => {
+                self.screens.hub.update(cx, |hub, cx| hub.refresh(cx));
+                self.screens.hub.clone().into()
+            }
             Destination::History => {
                 let history = self.screens.history.clone();
                 history.update(cx, |history, cx| history.refresh(cx));

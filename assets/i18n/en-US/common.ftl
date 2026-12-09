@@ -58,6 +58,15 @@ runtime-hours = { $hours }h { $minutes }m
 nav-history = Recents
 nav-releases = New Releases
 nav-home = Home
+nav-hub = All music
+hub-eyebrow = Local hub
+hub-source-failed = This source could not be loaded
+hub-no-playlists = No playlists here
+hub-no-sources = Connect a source to gather its music here
+hub-sources = { $count ->
+    [one] { $count } source
+   *[other] { $count } sources
+}
 nav-new = Editors' Picks
 nav-search = Search
 nav-library = Your Library

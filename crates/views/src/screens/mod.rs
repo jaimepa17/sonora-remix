@@ -6,6 +6,7 @@ pub(crate) mod folder;
 pub(crate) mod genre;
 pub(crate) mod history;
 pub(crate) mod home;
+pub(crate) mod hub;
 pub(crate) mod library;
 pub(crate) mod login;
 pub(crate) mod radio;

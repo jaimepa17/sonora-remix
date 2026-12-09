@@ -15,6 +15,7 @@ use screens::folder::FolderView;
 use screens::genre::GenreView;
 use screens::history::HistoryView;
 use screens::home::HomeView;
+use screens::hub::HubView;
 pub use screens::library::LibraryView;
 pub use screens::login::LoginView;
 use screens::releases::ReleasesView;

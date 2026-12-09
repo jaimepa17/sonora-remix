@@ -33,6 +33,8 @@ impl LibraryTab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavEntry {
     Home,
+    /// Every connected source's playlists and songs on one page, kept by the local store.
+    Hub,
     /// The provider's page of what its editors picked as new, labelled Editors' Picks and shown
     /// only where the provider has one.
     New,
@@ -49,8 +51,9 @@ pub enum NavEntry {
 }
 
 impl NavEntry {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Home,
+        Self::Hub,
         Self::Search,
         Self::New,
         Self::Releases,
@@ -67,6 +70,7 @@ impl NavEntry {
     pub fn id(self) -> &'static str {
         match self {
             Self::Home => "home",
+            Self::Hub => "hub",
             Self::New => "new",
             Self::Search => "search",
             Self::Songs => "songs",
@@ -84,6 +88,7 @@ impl NavEntry {
     pub fn key(self) -> &'static str {
         match self {
             Self::Home => "nav-home",
+            Self::Hub => "nav-hub",
             Self::New => "nav-new",
             Self::Search => "nav-search",
             Self::Songs => "nav-songs",
@@ -385,6 +390,8 @@ impl SettingsTab {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Destination {
     Home,
+    /// Every connected source's playlists and songs gathered by the local store.
+    Hub,
     History,
     /// The new releases of the followed artists, day by day.
     Releases,

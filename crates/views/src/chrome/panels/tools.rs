@@ -65,6 +65,7 @@ pub(crate) trait Tool {
 pub(crate) fn tool(item: Item) -> &'static dyn Tool {
     match item {
         Item::Home => &Home,
+        Item::Hub => &Hub,
         Item::Search => &Search,
         Item::Picks => &Picks,
         Item::Releases => &Releases,
@@ -102,6 +103,23 @@ impl Tool for Home {
 
     fn route(&self) -> Option<Destination> {
         Some(Destination::Home)
+    }
+}
+
+/// The local hub, gathering the playlists and songs of every connected source.
+struct Hub;
+
+impl Tool for Hub {
+    fn label(&self) -> &'static str {
+        NavEntry::Hub.key()
+    }
+
+    fn icon(&self) -> &'static str {
+        "icons/library-big.svg"
+    }
+
+    fn route(&self) -> Option<Destination> {
+        Some(Destination::Hub)
     }
 }
 

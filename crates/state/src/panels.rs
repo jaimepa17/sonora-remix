@@ -33,6 +33,8 @@ pub enum Variant {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Item {
     Home,
+    /// Every connected source's playlists and songs on one page.
+    Hub,
     Search,
     /// The page of what the provider's editors picked as new.
     Picks,
@@ -117,8 +119,9 @@ impl Slot {
 }
 
 impl Item {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Home,
+        Self::Hub,
         Self::Search,
         Self::Picks,
         Self::Releases,
@@ -147,6 +150,7 @@ impl Item {
     pub fn id(self) -> &'static str {
         match self {
             Self::Home => "home",
+            Self::Hub => "hub",
             Self::Search => "search",
             Self::Picks => "new",
             Self::Releases => "releases",
@@ -203,7 +207,7 @@ impl Default for Panels {
                 vec![Back, Forward, Refresh],
                 Vec::new(),
                 vec![Home, Search, History],
-                vec![Songs, Albums, Artists, Playlists, Radio],
+                vec![Hub, Songs, Albums, Artists, Playlists, Radio],
                 vec![Sessions, Lyrics, Queue],
             ],
         }
@@ -245,6 +249,11 @@ impl Panels {
                     panels.slot_mut(slot).push(item);
                 }
             }
+        }
+        // The hub arrived after stored arrangements were written, so an older one gains it in
+        // the place a fresh arrangement has it.
+        if !panels.holds(Item::Hub) {
+            panels.show(Item::Hub);
         }
         panels
     }

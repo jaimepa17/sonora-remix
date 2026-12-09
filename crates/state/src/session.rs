@@ -141,6 +141,7 @@ struct Live {
     api: Arc<dyn MusicApi>,
     playback: Arc<dyn PlaybackFactory>,
     features: Features,
+    shape: Shape,
 }
 
 pub struct Session {
@@ -328,6 +329,7 @@ impl Session {
 
     /// Starts a local-only run and remembers it without opening a streaming session.
     pub fn use_local(&mut self, cx: &mut Context<Self>) {
+        self.park_active();
         self.release(cx);
         self.active = None;
         self.local_only = true;
@@ -337,6 +339,7 @@ impl Session {
         self.state = SessionState::SignedIn(self.local_profile());
         cx.notify();
         cx.emit(SessionEvent::SignedIn);
+        self.restore_others(cx);
     }
 
     /// The profile an offline run is signed in as.
@@ -945,6 +948,7 @@ impl Session {
                 api,
                 playback,
                 features: self.features.clone(),
+                shape: self.shape,
             },
         );
     }
@@ -977,6 +981,7 @@ impl Session {
                                         api: session.api,
                                         playback: session.playback,
                                         features: session.features,
+                                        shape: session.shape,
                                     },
                                 );
                                 log::info!("session: {slug} is live for playback");
@@ -1024,6 +1029,27 @@ impl Session {
     /// What a source kept live in the background can do.
     pub fn features_for_slug(&self, slug: &str) -> Option<&Features> {
         self.live.get(slug).map(|live| &live.features)
+    }
+
+    /// What a source's library holds, which decides whether the hub reads its favorites or its
+    /// whole catalog.
+    pub fn shape_for_slug(&self, slug: &str) -> Option<Shape> {
+        if self
+            .active
+            .and_then(|index| self.providers.get(index))
+            .is_some_and(|provider| provider.slug() == slug)
+        {
+            return Some(self.shape);
+        }
+        self.live.get(slug).map(|live| live.shape)
+    }
+
+    /// The name a source shows under, for the hub's headings.
+    pub fn name_for_slug(&self, slug: &str) -> Option<&'static str> {
+        self.providers
+            .iter()
+            .find(|provider| provider.slug() == slug)
+            .map(|provider| provider.name())
     }
 
     /// Every source account kept signed in, the active one included.
@@ -1500,6 +1526,7 @@ impl Session {
                 api: session.api.clone(),
                 playback: session.playback.clone(),
                 features: session.features.clone(),
+                shape: session.shape,
             },
         );
         self.keep_spares();

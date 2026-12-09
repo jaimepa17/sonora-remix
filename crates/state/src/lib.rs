@@ -15,6 +15,7 @@ mod folder;
 mod genre;
 mod history;
 mod home;
+mod hub;
 mod library;
 mod links;
 mod listening;
@@ -73,6 +74,7 @@ pub use folder::FolderShuffle;
 pub use genre::{BrowsePage, GenreDetails, Genres};
 pub use history::{History, HistoryState};
 pub use home::Home;
+pub use hub::{Hub, HubSection};
 pub use library::{
     Addition, CoverEdit, Leaving, Library, LibraryEvent, LibraryPart, LibraryState, Problem, Ready,
     Shelf, cover_problem,
@@ -299,6 +301,7 @@ pub struct Sonora {
     pub links: Entity<Links>,
     pub listening: Entity<Listening>,
     pub history: Entity<History>,
+    pub hub: Entity<Hub>,
     pub lyrics: Entity<Lyrics>,
     pub network: Entity<Network>,
     pub outputs: Entity<Outputs>,
@@ -429,6 +432,7 @@ pub fn init(
             cx,
         )
     });
+    let hub = cx.new(|cx| Hub::new(session.clone(), playback.clone(), cx));
     let releases = cx.new(|cx| Releases::new(session.clone(), &library, io.clone(), cx));
     let scan = cx.new(|cx| Scan::new(session.clone(), cx));
     let scrobbling = cx.new(|cx| {
@@ -534,6 +538,7 @@ pub fn init(
         links,
         listening,
         history,
+        hub,
         lyrics,
         network,
         outputs,
