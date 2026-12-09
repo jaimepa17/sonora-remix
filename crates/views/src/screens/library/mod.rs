@@ -1424,6 +1424,19 @@ impl Tooled for LibraryView {
         )
         .shown(self.section == Section::Playlists);
 
+        let create_mixed = Tool::new(
+            "new-mixed-playlist",
+            Button::new("new-mixed-playlist")
+                .icon("icons/blend.svg")
+                .tooltip("menu-new-mixed-playlist")
+                .small()
+                .ghost()
+                .on_click(move |_, window, cx| {
+                    PlaylistEditor::open(Edit::CreateMixed, window, cx);
+                }),
+        )
+        .shown(self.section == Section::Playlists);
+
         let switchable = !self.section.listing();
         if switchable {
             self.toggled.set(self.mode());
@@ -1457,7 +1470,7 @@ impl Tooled for LibraryView {
             },
             cx,
         );
-        vec![create, views, filters, sorts]
+        vec![create, create_mixed, views, filters, sorts]
     }
 }
 
