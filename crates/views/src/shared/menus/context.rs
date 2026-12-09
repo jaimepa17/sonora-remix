@@ -232,17 +232,36 @@ impl ItemMenu {
         &self,
         addition: Addition,
         shelf: Shelf,
+        tracks: Vec<Track>,
         lead: Vec<MenuItem>,
         cx: &App,
     ) -> Menu {
         let library = Sonora::global(cx).library.clone();
-        let playlists: Vec<Playlist> = library
+        let ids_all: Vec<TrackId> = tracks.iter().filter_map(|track| track.id.clone()).collect();
+        let mut playlists: Vec<Playlist> = library
             .read(cx)
             .state(shelf)
             .playlists()
             .iter()
             .filter(|playlist| playlist.takes_tracks())
             .cloned()
+            .collect();
+        // A mixed playlist appears under every song, whichever source it came from. It cannot
+        // take a whole album, whose tracks the menu does not hold yet.
+        if shelf != Shelf::Local && !tracks.is_empty() {
+            playlists.extend(
+                library
+                    .read(cx)
+                    .state(Shelf::Local)
+                    .playlists()
+                    .iter()
+                    .filter(|playlist| playlist.mixed && playlist.takes_tracks())
+                    .cloned(),
+            );
+        }
+        let playlists: Vec<Playlist> = playlists
+            .into_iter()
+            .filter(|playlist| !playlist.mixed || !tracks.is_empty())
             .collect();
         let ids = match &addition {
             Addition::Tracks(ids) => ids.clone(),
@@ -293,8 +312,12 @@ impl ItemMenu {
                     )
                 })
                 .items(found.into_iter().map(|playlist| {
-                    let held = !ids.is_empty()
-                        && ids
+                    let tracked = match playlist.mixed {
+                        true => &ids_all,
+                        false => &ids,
+                    };
+                    let held = !tracked.is_empty()
+                        && tracked
                             .iter()
                             .all(|id| library.read(cx).holds(&playlist.id, id).unwrap_or(false));
                     let item =
@@ -302,6 +325,30 @@ impl ItemMenu {
                             .artwork(playlist.cover.clone())
                             .checked(held)
                             .when(!album, MenuItem::stays_open);
+                    if playlist.mixed {
+                        let library = library.clone();
+                        let tracks = tracks.clone();
+                        let track_ids = ids_all.clone();
+                        return item.on_click(move |_, _, cx| {
+                            if held {
+                                library.update(cx, |library, cx| {
+                                    library.remove_tracks_from_playlist(
+                                        playlist.id.clone(),
+                                        track_ids.clone(),
+                                        cx,
+                                    )
+                                });
+                                return;
+                            }
+                            library.update(cx, |library, cx| {
+                                library.add_tracks_to_mixed_playlist(
+                                    playlist.id.clone(),
+                                    tracks.clone(),
+                                    cx,
+                                )
+                            });
+                        });
+                    }
                     if album {
                         let library = library.clone();
                         let addition = addition.clone();
@@ -533,7 +580,13 @@ impl ItemMenu {
                 )
                 .icon("icons/square-plus.svg")
                 .submenu(
-                    self.playlist_rows(Addition::Tracks(ids.clone()), shelf, Vec::new(), cx),
+                    self.playlist_rows(
+                        Addition::Tracks(ids.clone()),
+                        shelf,
+                        tracks.to_vec(),
+                        Vec::new(),
+                        cx,
+                    ),
                     self.playlist_submenu.clone(),
                 ),
             ),
@@ -1061,6 +1114,7 @@ pub(crate) fn album_menu(
         menus.playlist_rows(
             Addition::Album(album_id.clone()),
             Shelf::of(&album_id),
+            Vec::new(),
             Vec::new(),
             cx,
         ),
@@ -1810,6 +1864,13 @@ pub(crate) fn new_playlist_menu(
             MenuItem::new("create-playlist", t!("menu-new-playlist"))
                 .icon("icons/plus.svg")
                 .on_click(on_create),
+        )
+        .item(
+            MenuItem::new("create-mixed-playlist", t!("menu-new-mixed-playlist"))
+                .icon("icons/blend.svg")
+                .on_click(|_, window, cx| {
+                    PlaylistEditor::open(Edit::CreateMixed, window, cx);
+                }),
         )
         .items(smart.then(|| {
             MenuItem::new("create-smart-playlist", t!("smart-rules-create-title"))

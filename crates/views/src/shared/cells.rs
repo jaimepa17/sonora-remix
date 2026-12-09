@@ -11,7 +11,7 @@ use gpui::{
     SharedString, Stateful, StyleRefinement, Task, Window, div, px, relative, rems, svg,
 };
 use i18n::t;
-use music::{ArtistRef, Contributor};
+use music::{ArtistRef, Contributor, TrackSource};
 use router::{Destination, Link as _};
 use state::{Origin, Playback, Sonora};
 use ui::{
@@ -527,6 +527,42 @@ impl RenderOnce for LocalBadge {
             .aria_label(t!("song-local"))
             .flex_none()
             .child(Badge::icon(crate::shared::blend::LOCAL_MARK))
+    }
+}
+
+/// The mark of the account a mixed playlist row plays from, announced as that source. A local
+/// row keeps the local-file badge every mixed page shows.
+#[derive(IntoElement)]
+pub(crate) struct SourceBadge {
+    row: usize,
+    source: TrackSource,
+}
+
+impl SourceBadge {
+    pub(crate) fn new(row: usize, source: TrackSource) -> Self {
+        Self { row, source }
+    }
+}
+
+impl RenderOnce for SourceBadge {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let mark = match &self.source {
+            TrackSource::Local => return LocalBadge::new(self.row).into_any_element(),
+            TrackSource::Provider(slug) => crate::shared::marks::ProviderMark::of(slug),
+        };
+        div()
+            .id(("source-badge", self.row))
+            .role(Role::Image)
+            .aria_label(t!(
+                "song-source",
+                source = match &self.source {
+                    TrackSource::Local => "local",
+                    TrackSource::Provider(slug) => music::credentials::kind(slug),
+                }
+            ))
+            .flex_none()
+            .child(Badge::icon(mark.logo()))
+            .into_any_element()
     }
 }
 

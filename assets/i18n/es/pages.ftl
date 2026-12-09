@@ -232,6 +232,7 @@ song-language = Idioma
 song-content = Contenido
 song-explicit = Explícito
 song-local = Archivo local
+song-source = Fuente: { $source }
 song-clean = Sin contenido explícito
 artist-about = Sobre el artista
 artist-about-fallback = Descubre las canciones populares y los lanzamientos del artista.

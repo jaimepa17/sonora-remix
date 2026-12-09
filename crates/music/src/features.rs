@@ -288,6 +288,21 @@ pub trait FileDeletion: Send + Sync {
     async fn delete_track_file(&self, track_id: &str) -> Result<()>;
 }
 
+/// The listener keeps a playlist Sonora owns itself, whose entries name the account or music
+/// folder each track plays from. One list can then hold songs from every connected source.
+#[async_trait]
+pub trait MixedPlaylists: Send + Sync {
+    /// Creates an empty mixed playlist called `name` and answers its id.
+    async fn create_mixed_playlist(&self, name: &str) -> Result<String>;
+
+    /// Adds `tracks` to the mixed playlist, in order. Each track must carry the source it plays
+    /// from; a track the list already holds stays where it is.
+    async fn add_mixed_tracks(&self, playlist_id: &str, tracks: &[Track]) -> Result<()>;
+
+    /// Removes `tracks` from the mixed playlist, matched by source and id.
+    async fn remove_mixed_tracks(&self, playlist_id: &str, tracks: &[Track]) -> Result<()>;
+}
+
 /// Playlists can be read from and written to M3U files.
 #[async_trait]
 pub trait PlaylistFiles: Send + Sync {
@@ -391,6 +406,7 @@ impl Feature for dyn EditableLibrary {}
 impl Feature for dyn TagEditing {}
 impl Feature for dyn FileDeletion {}
 impl Feature for dyn PlaylistFiles {}
+impl Feature for dyn MixedPlaylists {}
 impl Feature for dyn SkipSegments {}
 impl Feature for dyn AiMarks {}
 impl Feature for Playcounts {}

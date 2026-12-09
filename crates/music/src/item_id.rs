@@ -6,8 +6,8 @@ use std::fmt;
 use std::sync::{Arc, LazyLock};
 
 use crate::{
-    LOCAL_ALBUM_PREFIX, LOCAL_ARTIST_PREFIX, LOCAL_GENRE_PREFIX, LOCAL_PLAYLIST_PREFIX,
-    LOCAL_TRACK_PREFIX, TrackId,
+    LOCAL_ALBUM_PREFIX, LOCAL_ARTIST_PREFIX, LOCAL_GENRE_PREFIX, LOCAL_MIX_PREFIX,
+    LOCAL_PLAYLIST_PREFIX, LOCAL_TRACK_PREFIX, TrackId,
 };
 
 /// The byte ahead of the text of an id the signed-in provider handed out.
@@ -133,6 +133,7 @@ fn minted_locally(id: &str) -> bool {
         LOCAL_ALBUM_PREFIX,
         LOCAL_ARTIST_PREFIX,
         LOCAL_PLAYLIST_PREFIX,
+        LOCAL_MIX_PREFIX,
         LOCAL_GENRE_PREFIX,
     ]
     .iter()

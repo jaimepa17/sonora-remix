@@ -1,5 +1,6 @@
 # track menu
 menu-new-playlist = New playlist
+menu-new-mixed-playlist = Mixed playlist
 menu-new-folder = New folder
 menu-import-playlist = Import playlist…
 menu-playlist-from-folder = Playlist from folder…

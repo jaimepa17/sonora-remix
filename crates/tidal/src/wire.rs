@@ -553,6 +553,7 @@ pub fn playlist(wrapper: &Value, user_id: &str) -> Option<Playlist> {
         owner_id,
         collaborative: false,
         blend: false,
+        mixed: false,
         public: value
             .get("publicPlaylist")
             .and_then(Value::as_bool)
@@ -608,6 +609,7 @@ pub fn mix(value: &Value) -> Option<Playlist> {
         collaborative: false,
         blend: false,
         public: true,
+        mixed: false,
         cover,
         // A mix's listing carries no count, and only its page says how many tracks it holds.
         track_count: 0,

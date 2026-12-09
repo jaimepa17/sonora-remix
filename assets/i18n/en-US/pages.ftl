@@ -243,6 +243,7 @@ song-language = Language
 song-content = Content
 song-explicit = Explicit
 song-local = Local file
+song-source = Source: { $source }
 song-clean = Clean
 artist-about = About the artist
 artist-about-fallback = Explore the artist's popular songs and releases.

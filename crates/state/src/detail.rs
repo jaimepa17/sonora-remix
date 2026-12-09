@@ -1068,6 +1068,7 @@ mod tests {
             collaborative: false,
             blend: false,
             public: false,
+            mixed: false,
             cover: None,
             track_count: 3,
             modified_at: None,

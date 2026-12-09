@@ -1051,6 +1051,7 @@ impl TidalClient {
                 collaborative: false,
                 blend: false,
                 public: true,
+                mixed: false,
                 cover: None,
                 track_count: 0,
                 modified_at: None,

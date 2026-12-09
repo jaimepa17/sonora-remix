@@ -2,7 +2,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use music::{ItemId, LOCAL_PLAYLIST_PREFIX, ScanReport, Track, TrackId};
+use music::{
+    ItemId, LOCAL_MIX_PREFIX, LOCAL_PLAYLIST_PREFIX, ScanReport, Track, TrackId, TrackSource,
+};
 use rusqlite::{Connection, OptionalExtension as _, params};
 use storage::Database;
 
@@ -12,6 +14,8 @@ pub struct Stored {
     pub modified_at: i64,
     /// The picture the listener gave the playlist, if any.
     pub cover: Option<PathBuf>,
+    /// A playlist Sonora keeps itself, which may hold tracks of any connected source.
+    pub mixed: bool,
 }
 
 /// Which local favorites table a star lands in.
@@ -81,6 +85,15 @@ impl Store {
                 params![from, to],
             )?;
             transaction.execute("DELETE FROM playlist_tracks WHERE track_id = ?1", [from])?;
+            transaction.execute(
+                "UPDATE OR IGNORE mixed_playlist_tracks SET track_id = ?2
+                 WHERE source = 'local' AND track_id = ?1",
+                params![from, to],
+            )?;
+            transaction.execute(
+                "DELETE FROM mixed_playlist_tracks WHERE source = 'local' AND track_id = ?1",
+                [from],
+            )?;
             transaction.execute("INSERT OR IGNORE INTO favorites (track_id, added_at) SELECT ?2, added_at FROM favorites WHERE track_id = ?1", params![from, to])?;
             transaction.execute("DELETE FROM favorites WHERE track_id = ?1", [from])?;
             transaction.execute("UPDATE OR REPLACE plays SET track_id = ?2 WHERE provider = 'local' AND track_id = ?1", params![from, to])?;
@@ -107,6 +120,10 @@ impl Store {
                 "DELETE FROM playlist_tracks WHERE track_id = ?1",
                 [track_id],
             )?;
+            transaction.execute(
+                "DELETE FROM mixed_playlist_tracks WHERE source = 'local' AND track_id = ?1",
+                [track_id],
+            )?;
             transaction.execute("DELETE FROM favorites WHERE track_id = ?1", [track_id])?;
         }
         transaction
@@ -122,8 +139,11 @@ impl Store {
             .filter_map(|track| track.id.as_ref())
             .collect();
         let connection = self.open()?;
-        let mut query = connection
-            .prepare("SELECT track_id FROM favorites UNION SELECT track_id FROM playlist_tracks")?;
+        let mut query = connection.prepare(
+            "SELECT track_id FROM favorites
+             UNION SELECT track_id FROM playlist_tracks
+             UNION SELECT track_id FROM mixed_playlist_tracks WHERE source = 'local'",
+        )?;
         let rows = query.query_map([], |row| row.get::<_, String>(0))?;
         let mut missing = 0;
         for id in rows {
@@ -216,7 +236,10 @@ impl Store {
         let connection = self.open()?;
         let mut query = connection
             .prepare(
-                "SELECT id, name, modified_at, path FROM playlists
+                "SELECT id, name, modified_at, path, 0 FROM playlists
+                 LEFT JOIN playlist_covers ON playlist_id = id
+                 UNION ALL
+                 SELECT id, name, modified_at, path, 1 FROM mixed_playlists
                  LEFT JOIN playlist_covers ON playlist_id = id
                  ORDER BY modified_at DESC",
             )
@@ -228,6 +251,7 @@ impl Store {
                     name: row.get(1)?,
                     modified_at: row.get(2)?,
                     cover: row.get::<_, Option<String>>(3)?.map(PathBuf::from),
+                    mixed: row.get::<_, i64>(4)? != 0,
                 })
             })
             .context("cannot read local playlists")?;
@@ -237,11 +261,14 @@ impl Store {
     }
 
     pub fn one(&self, id: &str) -> Result<Stored> {
+        let (table, mixed) = playlist_kind(id);
         self.open()?
             .query_row(
-                "SELECT id, name, modified_at, path FROM playlists
-                 LEFT JOIN playlist_covers ON playlist_id = id
-                 WHERE id = ?",
+                &format!(
+                    "SELECT id, name, modified_at, path FROM {table}
+                     LEFT JOIN playlist_covers ON playlist_id = id
+                     WHERE id = ?"
+                ),
                 params![id],
                 |row| {
                     Ok(Stored {
@@ -249,6 +276,7 @@ impl Store {
                         name: row.get(1)?,
                         modified_at: row.get(2)?,
                         cover: row.get::<_, Option<String>>(3)?.map(PathBuf::from),
+                        mixed,
                     })
                 },
             )
@@ -266,10 +294,23 @@ impl Store {
         Ok(id)
     }
 
-    pub fn rename(&self, id: &str, name: &str) -> Result<()> {
+    /// Makes an empty playlist Sonora keeps itself, which may hold tracks of any source.
+    pub fn create_mixed(&self, name: &str) -> Result<String> {
+        let id = format!("{LOCAL_MIX_PREFIX}{}-{}", stamp(), minted());
         self.open()?
             .execute(
-                "UPDATE playlists SET name = ?, modified_at = ? WHERE id = ?",
+                "INSERT INTO mixed_playlists (id, name, modified_at) VALUES (?, ?, ?)",
+                params![id, name, stamp()],
+            )
+            .context("cannot create a mixed playlist")?;
+        Ok(id)
+    }
+
+    pub fn rename(&self, id: &str, name: &str) -> Result<()> {
+        let (table, _) = playlist_kind(id);
+        self.open()?
+            .execute(
+                &format!("UPDATE {table} SET name = ?, modified_at = ? WHERE id = ?"),
                 params![name, stamp(), id],
             )
             .context("cannot rename a local playlist")?;
@@ -277,15 +318,20 @@ impl Store {
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {
+        let (table, mixed) = playlist_kind(id);
+        let tracks = match mixed {
+            true => "mixed_playlist_tracks",
+            false => "playlist_tracks",
+        };
         let connection = self.open()?;
         connection
             .execute(
-                "DELETE FROM playlist_tracks WHERE playlist_id = ?",
+                &format!("DELETE FROM {tracks} WHERE playlist_id = ?"),
                 params![id],
             )
             .context("cannot empty a local playlist")?;
         connection
-            .execute("DELETE FROM playlists WHERE id = ?", params![id])
+            .execute(&format!("DELETE FROM {table} WHERE id = ?"), params![id])
             .context("cannot delete a local playlist")?;
         Ok(())
     }
@@ -318,6 +364,10 @@ impl Store {
     }
 
     pub fn add(&self, id: &str, track_id: &str) -> Result<()> {
+        anyhow::ensure!(
+            !playlist_kind(id).1,
+            "a mixed playlist takes tracks with their source"
+        );
         let connection = self.open()?;
         let position: i64 = connection
             .query_row(
@@ -339,6 +389,10 @@ impl Store {
     /// Adds `track_ids` to the end of a playlist in order, in one write. A track it holds
     /// already stays where it is.
     pub fn extend(&self, id: &str, track_ids: &[String]) -> Result<()> {
+        anyhow::ensure!(
+            !playlist_kind(id).1,
+            "a mixed playlist takes tracks with their source"
+        );
         let mut connection = self.open()?;
         let transaction = connection
             .transaction()
@@ -365,8 +419,181 @@ impl Store {
             .context("cannot add tracks to a local playlist")
     }
 
+    /// Adds `tracks` to the end of a mixed playlist in order, in one write. Each track is stored
+    /// whole, so the list can show it without a network call, and keeps the source it plays
+    /// from. A track the list already holds for the same source stays where it is.
+    pub fn add_mixed(&self, id: &str, tracks: &[Track]) -> Result<()> {
+        let mut connection = self.open()?;
+        let transaction = connection
+            .transaction()
+            .context("cannot add tracks to a mixed playlist")?;
+        let mut position: i64 = transaction
+            .query_row(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM mixed_playlist_tracks
+                 WHERE playlist_id = ?",
+                params![id],
+                |row| row.get(0),
+            )
+            .context("cannot place a track in a mixed playlist")?;
+        {
+            let mut add = transaction
+                .prepare(
+                    "INSERT OR IGNORE INTO mixed_playlist_tracks
+                     (playlist_id, source, track_id, position, track)
+                     VALUES (?, ?, ?, ?, ?)",
+                )
+                .context("cannot add a track to a mixed playlist")?;
+            for track in tracks {
+                let track_id = track
+                    .id
+                    .as_ref()
+                    .context("a mixed playlist needs a track with an id")?;
+                let source = track
+                    .source
+                    .as_ref()
+                    .context("a mixed playlist needs a track with a source")?;
+                let stored =
+                    serde_json::to_string(track).context("cannot store a mixed playlist track")?;
+                add.execute(params![
+                    id,
+                    source.text(),
+                    track_id.to_string(),
+                    position,
+                    stored
+                ])
+                .context("cannot add a track to a mixed playlist")?;
+                position += 1;
+            }
+        }
+        touch_mixed(&transaction, id)?;
+        transaction
+            .commit()
+            .context("cannot add tracks to a mixed playlist")
+    }
+
+    /// The tracks of a mixed playlist in order, read back from their stored copies.
+    pub fn mixed_tracks(&self, id: &str) -> Result<Vec<Track>> {
+        let connection = self.open()?;
+        let mut query = connection
+            .prepare(
+                "SELECT source, track_id, track FROM mixed_playlist_tracks
+                 WHERE playlist_id = ? ORDER BY position",
+            )
+            .context("cannot read a mixed playlist")?;
+        let rows = query
+            .query_map(params![id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .context("cannot read a mixed playlist")?;
+        let mut tracks = Vec::new();
+        for row in rows {
+            let (source, track_id, stored) = row.context("cannot read a mixed playlist")?;
+            if let Some(track) = restore_mixed_track(&source, &track_id, &stored) {
+                tracks.push(track);
+            }
+        }
+        Ok(tracks)
+    }
+
+    /// Every mixed playlist's tracks in order, by playlist id, read in one query.
+    pub fn every_mixed_track(&self) -> Result<HashMap<String, Vec<Track>>> {
+        let connection = self.open()?;
+        let mut query = connection
+            .prepare(
+                "SELECT playlist_id, source, track_id, track FROM mixed_playlist_tracks
+                 ORDER BY playlist_id, position",
+            )
+            .context("cannot read the mixed playlists")?;
+        let rows = query
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .context("cannot read the mixed playlists")?;
+        let mut lists: HashMap<String, Vec<Track>> = HashMap::new();
+        for row in rows {
+            let (playlist, source, track_id, stored) =
+                row.context("cannot read the mixed playlists")?;
+            if let Some(track) = restore_mixed_track(&source, &track_id, &stored) {
+                lists.entry(playlist).or_default().push(track);
+            }
+        }
+        Ok(lists)
+    }
+
+    /// Removes the entries of a mixed playlist named by source and track id.
+    pub fn remove_mixed(&self, id: &str, entries: &[(String, String)]) -> Result<()> {
+        let mut connection = self.open()?;
+        let transaction = connection.transaction()?;
+        {
+            let mut remove = transaction.prepare(
+                "DELETE FROM mixed_playlist_tracks
+                 WHERE playlist_id = ? AND source = ? AND track_id = ?",
+            )?;
+            for (source, track_id) in entries {
+                remove.execute(params![id, source, track_id])?;
+            }
+        }
+        touch_mixed(&transaction, id)?;
+        transaction
+            .commit()
+            .context("cannot remove a track from a mixed playlist")
+    }
+
+    /// Removes every entry of a mixed playlist whose track id is one of `track_ids`, whichever
+    /// source it came from.
+    pub fn remove_mixed_ids(&self, id: &str, track_ids: &[String]) -> Result<()> {
+        let mut connection = self.open()?;
+        let transaction = connection.transaction()?;
+        {
+            let mut remove = transaction.prepare(
+                "DELETE FROM mixed_playlist_tracks WHERE playlist_id = ? AND track_id = ?",
+            )?;
+            for track_id in track_ids {
+                remove.execute(params![id, track_id])?;
+            }
+        }
+        touch_mixed(&transaction, id)?;
+        transaction
+            .commit()
+            .context("cannot remove a track from a mixed playlist")
+    }
+
+    /// Writes `track_ids` as a mixed playlist's whole order. A list holding the same track from
+    /// two sources keeps them in their relative order, since only their positions change.
+    pub fn reorder_mixed(&self, id: &str, track_ids: &[String]) -> Result<()> {
+        let mut connection = self.open()?;
+        let transaction = connection
+            .transaction()
+            .context("cannot reorder a mixed playlist")?;
+        for (position, track_id) in (0_i64..).zip(track_ids) {
+            transaction
+                .execute(
+                    "UPDATE mixed_playlist_tracks SET position = ?
+                     WHERE playlist_id = ? AND track_id = ?",
+                    params![position, id, track_id],
+                )
+                .context("cannot reorder a mixed playlist")?;
+        }
+        touch_mixed(&transaction, id)?;
+        transaction
+            .commit()
+            .context("cannot reorder a mixed playlist")
+    }
+
     /// Removes the track and its old aliases together, preserving unrelated playlist members.
     pub fn remove(&self, id: &str, track_ids: &[String]) -> Result<()> {
+        if playlist_kind(id).1 {
+            return self.remove_mixed_ids(id, track_ids);
+        }
         let mut connection = self.open()?;
         let transaction = connection.transaction()?;
         {
@@ -385,6 +612,9 @@ impl Store {
     /// Writes `track_ids` as the playlist's whole order, in one write. They have to be the
     /// tracks it already holds, since only their positions change.
     pub fn reorder(&self, id: &str, track_ids: &[String]) -> Result<()> {
+        if playlist_kind(id).1 {
+            return self.reorder_mixed(id, track_ids);
+        }
         let mut connection = self.open()?;
         let transaction = connection
             .transaction()
@@ -404,9 +634,15 @@ impl Store {
     }
 
     pub fn tracks(&self, id: &str) -> Result<Vec<String>> {
+        let table = match playlist_kind(id).1 {
+            true => "mixed_playlist_tracks",
+            false => "playlist_tracks",
+        };
         let connection = self.open()?;
         let mut query = connection
-            .prepare("SELECT track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position")
+            .prepare(&format!(
+                "SELECT track_id FROM {table} WHERE playlist_id = ? ORDER BY position"
+            ))
             .context("cannot read a local playlist")?;
         let rows = query
             .query_map(params![id], |row| row.get::<_, String>(0))
@@ -438,14 +674,43 @@ impl Store {
     }
 }
 
+/// Which table a local playlist lives in, and whether it is a mixed one, by the prefix its id
+/// was minted with. Only this crate reads its own id text, and both kinds share one store.
+fn playlist_kind(id: &str) -> (&'static str, bool) {
+    match id.starts_with(LOCAL_MIX_PREFIX) {
+        true => ("mixed_playlists", true),
+        false => ("playlists", false),
+    }
+}
+
 fn touch(connection: &Connection, id: &str) -> Result<()> {
+    let (table, _) = playlist_kind(id);
     connection
         .execute(
-            "UPDATE playlists SET modified_at = ? WHERE id = ?",
+            &format!("UPDATE {table} SET modified_at = ? WHERE id = ?"),
             params![stamp(), id],
         )
         .context("cannot stamp a local playlist")?;
     Ok(())
+}
+
+fn touch_mixed(connection: &Connection, id: &str) -> Result<()> {
+    touch(connection, id)
+}
+
+/// Reads a mixed playlist entry back, taking its identity from the columns that hold it rather
+/// than from the copy stored for display, so a moved or re-sourced entry stays reachable.
+fn restore_mixed_track(source: &str, track_id: &str, stored: &str) -> Option<Track> {
+    let mut track: Track = match serde_json::from_str(stored) {
+        Ok(track) => track,
+        Err(error) => {
+            log::warn!("local: cannot read the stored track of a mixed playlist: {error:#}");
+            return None;
+        }
+    };
+    track.id = Some(TrackId::from(track_id));
+    track.source = Some(TrackSource::read(source));
+    Some(track)
 }
 
 fn minted() -> u64 {

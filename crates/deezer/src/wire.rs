@@ -515,6 +515,7 @@ pub fn playlist(value: &Value, user_id: &str) -> Option<Playlist> {
         owned: !owner_id.is_empty() && owner_id == user_id,
         collaborative: false,
         blend: false,
+        mixed: false,
         public: number(value, &["STATUS"])
             .map(|status| status == 1)
             .unwrap_or_else(|| truthy(value, &["public"])),
@@ -668,6 +669,7 @@ fn made(id: String, name: &str, cover: Option<String>, track_count: u32) -> Play
         collaborative: false,
         blend: false,
         public: true,
+        mixed: false,
         cover,
         track_count,
         modified_at: None,

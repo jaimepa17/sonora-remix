@@ -10,7 +10,8 @@ use std::rc::Rc;
 use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis, RangeAxis, Unit};
 
 use crate::shared::cells::{
-    ArtistsCell, ArtistsUnder, ArtworkCell, IndexCell, LinkCell, LocalBadge, TextCell, TitleCell,
+    ArtistsCell, ArtistsUnder, ArtworkCell, IndexCell, LinkCell, LocalBadge, SourceBadge, TextCell,
+    TitleCell,
 };
 use crate::shared::format;
 use crate::shared::menus::{Item, ItemMenu, TrackColumns};
@@ -782,10 +783,12 @@ impl TrackSource {
                 ..HighlightStyle::default()
             },
         };
-        let status = match self.marks_local(cx) && track.id.as_ref().is_some_and(TrackId::is_local)
-        {
-            true => Some(LocalBadge::new(cell.row).into_any_element()),
-            false => download_mark(cell, track, cx),
+        let status = match &track.source {
+            Some(source) => Some(SourceBadge::new(cell.row, source.clone()).into_any_element()),
+            None if self.marks_local(cx) && track.id.as_ref().is_some_and(TrackId::is_local) => {
+                Some(LocalBadge::new(cell.row).into_any_element())
+            }
+            None => download_mark(cell, track, cx),
         };
         TitleCell::new(cell, track.name.clone())
             .when(!subtitle.is_empty(), |this| {

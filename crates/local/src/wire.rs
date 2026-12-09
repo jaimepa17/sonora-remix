@@ -672,6 +672,7 @@ pub fn track_from_file(
     Some(Tagged {
         track: Track {
             id: Some(track_id(path)),
+            source: None,
             name,
             subtitle_len: 0,
             playable: is_playable(path),

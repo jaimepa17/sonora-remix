@@ -359,6 +359,7 @@ pub(super) fn track_from(uri: &str, track: &TrackMessage) -> Track {
             .strip_prefix(TRACK_PREFIX)
             .map(|id| TrackId::Provider(id.to_owned())),
         playable: !track.file.is_empty() || !track.alternative.is_empty(),
+        source: None,
         name: non_empty(track.name.as_deref())
             .unwrap_or(UNKNOWN)
             .to_owned(),

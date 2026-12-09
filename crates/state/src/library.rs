@@ -11,12 +11,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::Context as _;
 use gpui::{App, Context, Entity, SharedString, Task};
 use music::features::{
-    EditableLibrary, FolderEdits, Pins, PlaylistCovers, PlaylistFiles, PlaylistFolders,
-    PlaylistOrder, PlaylistVisibility, SmartPlaylists, SongArrival,
+    EditableLibrary, FolderEdits, MixedPlaylists, Pins, PlaylistCovers, PlaylistFiles,
+    PlaylistFolders, PlaylistOrder, PlaylistVisibility, SmartPlaylists, SongArrival,
 };
 use music::{
     Album, Arrival, Catalog, Feature, ImportedPlaylist, ItemId, MediaKind, MusicApi, Page, Pages,
-    PinTargetKind, Playlist, SavedArtist, ScanDepth, Shape, Track, TrackId,
+    PinTargetKind, Playlist, SavedArtist, ScanDepth, Shape, Track, TrackId, TrackSource,
 };
 use tokio::sync::{Semaphore, oneshot};
 
@@ -2938,6 +2938,108 @@ impl Library {
             },
             cx,
         );
+    }
+
+    /// Creates a playlist Sonora keeps itself, which may hold tracks of every connected
+    /// account. It lives in the local store, so it is there even when only streaming.
+    pub fn create_mixed_playlist(&mut self, name: String, cx: &mut Context<Self>) {
+        let Some(feature) = self.feature::<dyn MixedPlaylists>(Shelf::Local, cx) else {
+            Toasts::show(Outcome::Failed, "toast-playlist-signed-out", cx);
+            return;
+        };
+        self.mutate_playlist_result(
+            PlaylistMutation {
+                action: "create a mixed playlist",
+                done: Some("toast-playlist-created"),
+                name: None,
+                target: None,
+                invalidated: Vec::new(),
+                shelf: Shelf::Local,
+            },
+            move |client| async move {
+                let id = feature.create_mixed_playlist(&name).await?;
+                Ok(client.playlist(&id).await?.playlist)
+            },
+            |this, result, cx| {
+                if let Ok(playlist) = result {
+                    this.insert_playlist(playlist, cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Adds `tracks` to a mixed playlist, stamping any that came from the active account or the
+    /// music folder with the source they play from.
+    pub fn add_tracks_to_mixed_playlist(
+        &mut self,
+        playlist_id: ItemId,
+        tracks: Vec<Track>,
+        cx: &mut Context<Self>,
+    ) {
+        if tracks.is_empty() {
+            return;
+        }
+        if self
+            .playlist(&playlist_id)
+            .is_some_and(|playlist| playlist.read_only)
+        {
+            Toasts::show(Outcome::Info, "toast-playlist-ruled", cx);
+            return;
+        }
+        let Some(feature) = self.feature::<dyn MixedPlaylists>(Shelf::Local, cx) else {
+            Toasts::show(Outcome::Failed, "toast-playlist-signed-out", cx);
+            return;
+        };
+        let tracks = self.with_sources(tracks, cx);
+        let ids: Vec<TrackId> = tracks.iter().filter_map(|track| track.id.clone()).collect();
+        let name = self
+            .playlist(&playlist_id)
+            .map(|playlist| playlist.name.clone());
+        let target = Some(Target::Playlist(SharedString::from(playlist_id.text())));
+        let added = playlist_id.clone();
+        self.mutate_playlist_result(
+            PlaylistMutation {
+                action: "add tracks to a mixed playlist",
+                done: Some("toast-track-added"),
+                name,
+                target,
+                invalidated: vec![playlist_id.clone()],
+                shelf: Shelf::Local,
+            },
+            move |_client| async move {
+                feature
+                    .add_mixed_tracks(playlist_id.as_str(), &tracks)
+                    .await?;
+                Ok(ids)
+            },
+            move |this, result, cx| {
+                if let Ok(ids) = result {
+                    this.note_added(&added, ids, cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Gives every track the source it plays from when it does not name one: the music folder
+    /// for a file or a station, and the active account for a provider's song.
+    fn with_sources(&self, tracks: Vec<Track>, cx: &App) -> Vec<Track> {
+        let session = self.session.read(cx);
+        let streaming = session.streaming_slug().map(TrackSource::provider);
+        tracks
+            .into_iter()
+            .map(|mut track| {
+                if track.source.is_none() {
+                    track.source = match track.id.as_ref() {
+                        Some(id) if id.plays_locally() => Some(TrackSource::Local),
+                        Some(_) => streaming.clone(),
+                        None => None,
+                    };
+                }
+                track
+            })
+            .collect()
     }
 
     /// Opens a playlist in the rules editor: the provider's smart view lands in

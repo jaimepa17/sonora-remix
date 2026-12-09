@@ -7,13 +7,15 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use music::cover::{self, CoverLimits};
-use music::features::{FileDeletion, PlaylistCovers, PlaylistFiles, PlaylistOrder, TagEditing};
+use music::features::{
+    FileDeletion, MixedPlaylists, PlaylistCovers, PlaylistFiles, PlaylistOrder, TagEditing,
+};
 use music::order;
 use music::{
     Album, AlbumCatalogue, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, Genre, GenreDetail,
     GenreItem, GenreSection, HomeFeed, ImportedPlaylist, ItemId, LOCAL_GENRE_PREFIX, MediaKind,
-    MusicApi, Playlist, PlaylistDetail, SavedArtist, ScanReport, Track, TrackId, TrackTags,
-    UserProfile, distinct_covers,
+    MusicApi, Playlist, PlaylistDetail, SavedArtist, ScanReport, Track, TrackId, TrackSource,
+    TrackTags, UserProfile, distinct_covers,
 };
 use storage::Database;
 use tokio::sync::watch;
@@ -315,6 +317,18 @@ impl LocalClient {
         self.resolved(ids).into_iter().cloned().collect()
     }
 
+    /// The library tracks `ids` name, each marked as coming from the music folder, for a mixed
+    /// playlist that the generic track-id path can still fill with local files.
+    fn sourced_local(&self, ids: &[String]) -> Vec<Track> {
+        self.listed(ids)
+            .into_iter()
+            .map(|mut track| {
+                track.source = Some(TrackSource::Local);
+                track
+            })
+            .collect()
+    }
+
     /// The index of each of `ids` the library holds, which are the ones `listed` keeps.
     fn held(&self, ids: &[String]) -> Vec<usize> {
         ids.iter()
@@ -326,7 +340,10 @@ impl LocalClient {
 
     fn assemble(&self, id: &str) -> Result<PlaylistDetail> {
         let stored = self.store.one(id)?;
-        let tracks = self.listed(&self.store.tracks(id)?);
+        let tracks = match stored.mixed {
+            true => self.store.mixed_tracks(id)?,
+            false => self.listed(&self.store.tracks(id)?),
+        };
         Ok(PlaylistDetail {
             playlist: playlist_from(stored, &tracks),
             tracks,
@@ -412,6 +429,7 @@ fn playlist_from(stored: Stored, tracks: &[impl Borrow<Track>]) -> Playlist {
         collaborative: false,
         blend: false,
         public: false,
+        mixed: stored.mixed,
         cover: own.or_else(|| {
             tracks
                 .iter()
@@ -594,11 +612,21 @@ impl MusicApi for LocalClient {
             log::warn!("local: cannot read the songs of the playlists: {error:#}");
             HashMap::new()
         });
+        let mut mixed = self.store.every_mixed_track().unwrap_or_else(|error| {
+            log::warn!("local: cannot read the songs of the mixed playlists: {error:#}");
+            HashMap::new()
+        });
         Ok(listed
             .into_iter()
-            .map(|stored| {
-                let ids = tracks.remove(&stored.id).unwrap_or_default();
-                playlist_from(stored, &self.resolved(&ids))
+            .map(|stored| match stored.mixed {
+                true => {
+                    let tracks = mixed.remove(&stored.id).unwrap_or_default();
+                    playlist_from(stored, &tracks)
+                }
+                false => {
+                    let ids = tracks.remove(&stored.id).unwrap_or_default();
+                    playlist_from(stored, &self.resolved(&ids))
+                }
             })
             .collect())
     }
@@ -632,7 +660,13 @@ impl MusicApi for LocalClient {
 
     async fn add_tracks_to_playlist(&self, playlist_id: &str, track_ids: &[String]) -> Result<()> {
         let ids: Vec<String> = track_ids.iter().map(|id| self.current_id(id)).collect();
-        self.store.extend(playlist_id, &ids)
+        match self.store.one(playlist_id)?.mixed {
+            true => {
+                let tracks = self.sourced_local(&ids);
+                self.store.add_mixed(playlist_id, &tracks)
+            }
+            false => self.store.extend(playlist_id, &ids),
+        }
     }
 
     async fn remove_track_from_playlist(&self, playlist_id: &str, track_id: &str) -> Result<()> {
@@ -766,11 +800,17 @@ impl MusicApi for LocalClient {
     }
 
     async fn playlist_tracks(&self, playlist_id: &str) -> Result<Vec<Track>> {
-        Ok(self.listed(&self.store.tracks(playlist_id)?))
+        match self.store.one(playlist_id)?.mixed {
+            true => self.store.mixed_tracks(playlist_id),
+            false => Ok(self.listed(&self.store.tracks(playlist_id)?)),
+        }
     }
 
     async fn playlist_covers(&self, playlist_id: &str, wanted: usize) -> Result<Vec<String>> {
-        let tracks = self.listed(&self.store.tracks(playlist_id)?);
+        let tracks = match self.store.one(playlist_id)?.mixed {
+            true => self.store.mixed_tracks(playlist_id)?,
+            false => self.listed(&self.store.tracks(playlist_id)?),
+        };
         Ok(distinct_covers(&tracks, wanted.max(COVERS)))
     }
 
@@ -1084,7 +1124,16 @@ impl PlaylistOrder for LocalClient {
         seen: &[String],
         wanted: &[String],
     ) -> Result<()> {
+        let mixed = self.store.one(playlist_id)?.mixed;
         let mut stored = self.store.tracks(playlist_id)?;
+        if mixed {
+            let listed: Vec<Option<&str>> = stored
+                .iter()
+                .map(|track_id| Some(track_id.as_str()))
+                .collect();
+            order::confirm(&listed, seen)?;
+            return self.store.reorder_mixed(playlist_id, wanted);
+        }
         let held = self.held(&stored);
         let listed: Vec<Option<&str>> = held
             .iter()
@@ -1183,10 +1232,38 @@ impl PlaylistFiles for LocalClient {
     }
 
     async fn export_playlist(&self, playlist_id: &str, path: &Path) -> Result<()> {
+        anyhow::ensure!(
+            !self.store.one(playlist_id)?.mixed,
+            "a mixed playlist has no files of its own to write"
+        );
         let tracks = self.listed(&self.store.tracks(playlist_id)?);
         let folder = path.parent().unwrap_or_else(|| Path::new(""));
         std::fs::write(path, m3u::write(&tracks, folder))
             .with_context(|| format!("cannot write {}", path.display()))
+    }
+}
+
+#[async_trait]
+impl MixedPlaylists for LocalClient {
+    async fn create_mixed_playlist(&self, name: &str) -> Result<String> {
+        self.store.create_mixed(name)
+    }
+
+    async fn add_mixed_tracks(&self, playlist_id: &str, tracks: &[Track]) -> Result<()> {
+        self.store.add_mixed(playlist_id, tracks)
+    }
+
+    async fn remove_mixed_tracks(&self, playlist_id: &str, tracks: &[Track]) -> Result<()> {
+        let entries: Vec<(String, String)> = tracks
+            .iter()
+            .filter_map(|track| {
+                Some((
+                    track.source.as_ref()?.text().to_owned(),
+                    track.id.as_ref()?.to_string(),
+                ))
+            })
+            .collect();
+        self.store.remove_mixed(playlist_id, &entries)
     }
 }
 
@@ -1510,5 +1587,63 @@ mod tests {
             names(&more_by.also_like),
             ["Beta", "Epsilon", "Alpha", "Gamma"]
         );
+    }
+
+    #[tokio::test]
+    async fn keeps_a_mixed_playlist_with_each_sources_track() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let db = Database::at(dir.join("state.sqlite"));
+        let scanned = || Scanned {
+            tracks: Vec::new(),
+            albums: Vec::new(),
+            portraits: HashMap::new(),
+            banners: HashMap::new(),
+            artists: Vec::new(),
+            report: ScanReport::default(),
+        };
+        let client = LocalClient::new(
+            scanned(),
+            db.clone(),
+            Index::new(storage::Cache::at(dir.join("cache.sqlite"))),
+        );
+        let id = client.create_mixed_playlist("Road trip").await.unwrap();
+
+        let mut local = test_track("local:/a.mp3", "A file", "Artist", "Album");
+        local.source = Some(TrackSource::Local);
+        let mut remote = test_track("provider-1", "A stream", "Artist", "Album");
+        remote.source = Some(TrackSource::provider("spotify"));
+        client
+            .add_mixed_tracks(&id, &[local, remote])
+            .await
+            .unwrap();
+
+        let detail = client.playlist(&id).await.unwrap();
+        assert!(detail.playlist.mixed);
+        assert_eq!(detail.playlist.name, "Road trip");
+        assert_eq!(detail.playlist.track_count, 2);
+        assert_eq!(detail.tracks[0].source, Some(TrackSource::Local));
+        assert_eq!(
+            detail.tracks[1].source,
+            Some(TrackSource::provider("spotify"))
+        );
+        let listed = client.playlists().await.unwrap();
+        assert!(listed.iter().any(|playlist| playlist.id.as_str() == id));
+
+        // The list survives a new client over the same store, which is what a restart does.
+        let reopened = LocalClient::new(
+            scanned(),
+            db,
+            Index::new(storage::Cache::at(dir.join("other-cache.sqlite"))),
+        );
+        let detail = reopened.playlist(&id).await.unwrap();
+        assert_eq!(detail.tracks.len(), 2);
+
+        let remote = detail.tracks[1].clone();
+        reopened
+            .remove_mixed_tracks(&id, std::slice::from_ref(&remote))
+            .await
+            .unwrap();
+        assert_eq!(reopened.playlist(&id).await.unwrap().tracks.len(), 1);
     }
 }

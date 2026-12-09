@@ -53,6 +53,10 @@ pub struct Resume<O> {
 #[serde(default)]
 pub struct Stub {
     pub id: TrackId,
+    /// Which account or music folder the track plays from, when the queue knows. A queue saved
+    /// before sources were kept reads `None` and plays through the old rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<music::TrackSource>,
     pub name: String,
     pub artists: Arc<str>,
     #[serde(skip_serializing_if = "<[ArtistRef]>::is_empty")]
@@ -227,6 +231,7 @@ impl<O> Removed<O> {
 fn stub(track: &Track) -> Option<Stub> {
     Some(Stub {
         id: track.id.clone()?,
+        source: track.source.clone(),
         name: track.name.clone(),
         artists: track.artists.clone(),
         credited: track.artist_refs.clone(),
@@ -247,6 +252,7 @@ fn stub(track: &Track) -> Option<Stub> {
 fn hydrate(stub: Stub) -> Track {
     Track {
         id: Some(stub.id),
+        source: stub.source,
         name: stub.name,
         playable: true,
         artists: stub.artists,

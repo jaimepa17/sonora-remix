@@ -19,9 +19,11 @@ pub mod potoken;
 pub mod progress;
 mod redact;
 pub mod smart;
+mod source;
 pub mod stations;
 pub mod tls;
 pub use item_id::ItemId;
+pub use source::TrackSource;
 mod track_id;
 pub use track_id::TrackId;
 pub mod trouble;
@@ -62,6 +64,9 @@ pub const LOCAL_TRACK_PREFIX: &str = "local:";
 pub const LOCAL_ALBUM_PREFIX: &str = "local-album:";
 pub const LOCAL_ARTIST_PREFIX: &str = "local-artist:";
 pub const LOCAL_PLAYLIST_PREFIX: &str = "local-playlist:";
+/// A playlist Sonora keeps itself, which may hold tracks of any connected account. It lives in
+/// the same store as the music folder's playlists, but its entries carry their source.
+pub const LOCAL_MIX_PREFIX: &str = "local-mix:";
 /// Browse categories derived from the genre tags of local files.
 pub const LOCAL_GENRE_PREFIX: &str = "local-genre:";
 /// What the track id of an internet radio station starts with, ahead of the address its stream

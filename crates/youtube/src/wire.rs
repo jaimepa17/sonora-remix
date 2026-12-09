@@ -116,6 +116,7 @@ pub fn playlist(source: ytmusic::Playlist, owned: bool, public: bool) -> Playlis
         owned: owned || source.owned,
         collaborative: false,
         blend: false,
+        mixed: false,
         public: source.public.unwrap_or(public),
         cover: cover(&source.thumbnails),
         track_count: source.track_count.unwrap_or(0),

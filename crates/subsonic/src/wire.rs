@@ -185,6 +185,7 @@ pub fn playlist(
         collaborative: false,
         blend: false,
         public,
+        mixed: false,
         cover,
         track_count,
         modified_at: None,

@@ -17,6 +17,8 @@ pub(crate) enum Edit {
         addition: Addition,
         shelf: Shelf,
     },
+    /// A playlist Sonora keeps itself, which may hold tracks of any connected account.
+    CreateMixed,
     /// The name and the cover of an owned playlist.
     Details(Playlist),
     Delete(Playlist),
@@ -45,7 +47,7 @@ pub(crate) enum Edit {
 impl Edit {
     fn title(&self) -> SharedString {
         match self {
-            Self::Create { .. } => t!("playlist-create-title"),
+            Self::Create { .. } | Self::CreateMixed => t!("playlist-create-title"),
             Self::Details(_) => t!("playlist-edit-title"),
             Self::Delete(_) => t!("playlist-delete-title"),
             Self::Again { .. } => t!("playlist-again-title"),
@@ -234,6 +236,9 @@ impl PlaylistEditor {
                     library.create_playlist(name, addition, shelf, cx);
                 })
             }
+            Edit::CreateMixed if !name.is_empty() => library.update(cx, |library, cx| {
+                library.create_mixed_playlist(name, cx);
+            }),
             Edit::Details(playlist) => {
                 let renamed = (!name.is_empty() && name != playlist.name).then_some(name);
                 let cover = std::mem::replace(&mut self.cover, CoverEdit::Keep);

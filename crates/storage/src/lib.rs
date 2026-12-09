@@ -63,6 +63,21 @@ const SCHEMA: &str = "
         playlist_id TEXT PRIMARY KEY,
         path TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS mixed_playlists (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        modified_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS mixed_playlist_tracks (
+        playlist_id TEXT NOT NULL,
+        source TEXT NOT NULL,
+        track_id TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        track TEXT NOT NULL,
+        PRIMARY KEY (playlist_id, source, track_id)
+    );
+    CREATE INDEX IF NOT EXISTS mixed_playlist_tracks_order
+        ON mixed_playlist_tracks (playlist_id, position);
     CREATE TABLE IF NOT EXISTS favorites (
         track_id TEXT PRIMARY KEY,
         added_at INTEGER NOT NULL

@@ -1,5 +1,6 @@
 # track menu
 menu-new-playlist = Nueva lista de reproducción
+menu-new-mixed-playlist = Lista mixta
 menu-import-playlist = Importar lista…
 menu-playlist-from-folder = Crear lista desde una carpeta…
 menu-no-playlists = Sin listas de reproducción

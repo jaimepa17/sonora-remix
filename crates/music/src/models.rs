@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ItemId, ReleaseDate, TrackId};
+use crate::{ItemId, ReleaseDate, TrackId, TrackSource};
 
 /// A size of the same cover that a provider can name without fetching anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,6 +204,11 @@ pub struct ScanReport {
 #[serde(default)]
 pub struct Track {
     pub id: Option<TrackId>,
+    /// The account or music folder this track's audio comes from, once the app has taken it
+    /// from a known shelf. `None` keeps the old reading: the active account for a provider id,
+    /// the music folder for a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TrackSource>,
     /// The full title, as every player, scrobbler and lyrics search should name the track.
     pub name: String,
     /// How many bytes at the end of `name` are a subtitle the provider keeps apart from the
@@ -470,6 +475,10 @@ pub struct Playlist {
     pub collaborative: bool,
     pub blend: bool,
     pub public: bool,
+    /// A playlist Sonora keeps itself, which may hold tracks of any connected account. A
+    /// provider's own playlist is never mixed.
+    #[serde(default)]
+    pub mixed: bool,
     pub cover: Option<String>,
     /// How many tracks the playlist holds. Zero also stands for a count the provider does not
     /// report, as for a Tidal mix, so a screen leaves it out rather than showing it.

@@ -1541,9 +1541,33 @@ impl Session {
 
     fn restore_local(&mut self, cx: &mut Context<Self>) {
         if self.local_folders.is_empty() {
+            self.restore_empty_local(cx);
             return;
         }
         self.rescan_local(ScanDepth::Quick, cx);
+    }
+
+    /// Opens the local store with no music folders, so the playlists Sonora keeps itself are
+    /// there even for a listener who only streams. The library's local pages stay empty until a
+    /// folder is added.
+    fn restore_empty_local(&mut self, cx: &mut Context<Self>) {
+        let provider = self.local_provider.clone();
+        let io = self.io.clone();
+        self.local_task = Some(cx.spawn(async move |this, cx| {
+            let signed_in = join(io.spawn(async move {
+                provider
+                    .scan(Vec::new(), music::progress::reserve(), ScanDepth::Quick)
+                    .await
+            }))
+            .await;
+            this.update(cx, |this, cx| match signed_in {
+                Ok(session) => this.local_signed_in(session, cx),
+                Err(error) => {
+                    log::warn!("session: cannot open the local playlist store: {error:#}")
+                }
+            })
+            .ok();
+        }));
     }
 
     /// Whether the local library scans `path`, because it is a configured music folder or sits
@@ -1685,12 +1709,10 @@ impl Session {
             self.settings.update(cx, |settings, cx| {
                 settings.set_local_folders(Vec::new(), cx)
             });
-            self.local_client = None;
             self.local_tracks.clear();
             self.local_report = ScanReport::default();
-            self.local_catalog = None;
-            self.local_features = Features::default();
             self.local_task = None;
+            self.restore_empty_local(cx);
             cx.notify();
             cx.emit(SessionEvent::LocalChanged);
             return;

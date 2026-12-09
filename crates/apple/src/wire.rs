@@ -1133,6 +1133,7 @@ pub fn playlist(value: &Resource) -> Option<Playlist> {
         collaborative: false,
         blend: false,
         public: true,
+        mixed: false,
         cover: artwork(attributes, ART),
         track_count: match number(&attributes.track_count) {
             0 => value.relationships.tracks.rows().len() as u32,
@@ -1156,6 +1157,7 @@ pub fn library_playlist(value: &Resource, owner: &str) -> Option<Playlist> {
         owned: attributes.can_edit.as_bool().unwrap_or(false),
         collaborative: attributes.has_collaboration.as_bool().unwrap_or(false),
         blend: false,
+        mixed: false,
         public: attributes.is_public.as_bool().unwrap_or(false),
         cover: artwork(attributes, ART),
         track_count: number(&attributes.track_count),
