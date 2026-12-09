@@ -408,6 +408,7 @@ impl TitleBar {
             );
         }
         services.extend(guest());
+        services.push(hub_item(&session, offline.unwrap_or(false)));
         services.extend(offline.map(|active| offline_item(&session, active)));
 
         div()
@@ -783,10 +784,26 @@ fn switch_item(
         })
 }
 
-/// The account menu's offline entry. Picking it with no music folder chosen asks for one first.
+/// The account menu's local hub entry. It keeps every stored source live and opens the page
+/// that gathers them, without asking for a music folder.
+fn hub_item(session: &Entity<Session>, active: bool) -> MenuItem {
+    let session = session.clone();
+    MenuItem::new("account-hub", t!("account-hub"))
+        .icon("icons/library-big.svg")
+        .selected(active)
+        .on_click(move |_, _, cx| {
+            if !session.read(cx).local_only() {
+                session.update(cx, |session, cx| session.use_local(cx));
+            }
+            navigate(Destination::Hub, cx);
+        })
+}
+
+/// The account menu's local files entry. Picking it with no music folder chosen asks for one
+/// first, since it plays the files on disk rather than gathering the connected sources.
 fn offline_item(session: &Entity<Session>, active: bool) -> MenuItem {
     let session = session.clone();
-    MenuItem::new("account-offline", t!("login-offline-title"))
+    MenuItem::new("account-offline", t!("account-local-files"))
         .icon(crate::shared::blend::LOCAL_MARK)
         .selected(active)
         .on_click(move |_, _, cx| {
