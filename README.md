@@ -143,6 +143,8 @@ Download the latest **installer** `Sonora-Remix-Setup-...exe` from [Releases](ht
 
 If you prefer a portable copy, download `sonora-remix-...-windows-x64.zip` instead, unzip it anywhere and run `sonora-remix.exe`.
 
+The Windows builds are unsigned, so SmartScreen may warn about an unknown publisher. Choose **More info → Run anyway** if you trust the build and the checksum published with it.
+
 - Windows 10 or 11 with WebView2 (included in current Windows builds).
 - Spotify playback requires Spotify Premium. YouTube Music uses the account you sign in with.
 - Data and settings live in `%LOCALAPPDATA%\sonora-remix` and `%APPDATA%\sonora-remix`.

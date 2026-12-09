@@ -24,6 +24,8 @@ Choose one:
 
 Both builds need Windows 10 or 11 with WebView2. Spotify playback requires Spotify Premium. Data and settings stay in `%LOCALAPPDATA%\sonora-remix` and `%APPDATA%\sonora-remix`; the build does not touch Sonora's data. Each `.sha256` file beside an asset is its SHA-256 checksum.
 
+> The Windows builds are unsigned, so SmartScreen may warn about an unknown publisher. Choose **More info → Run anyway** if you trust the build and the checksum published with it.
+
 ## Known limitations
 
 - Album, artist and provider-playlist **detail pages** are not source-aware yet. They can be played from the Local hub, but opening their full page still follows the active profile.
