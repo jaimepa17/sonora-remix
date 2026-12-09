@@ -168,8 +168,12 @@ impl CreditSection {
 /// the cheapest to the most thorough, so two pending requests merge into the larger one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ScanDepth {
+    /// Rebuilds the catalogue from the index without walking any folder or reading any file.
+    /// Opening the app uses it, so nothing on disk is touched until the listener adds a folder
+    /// or asks for a scan.
+    Cached,
     /// Trusts every folder whose modification time has not moved, so an edit in place goes
-    /// unnoticed. Startup and Sonora's own tag edits use it.
+    /// unnoticed. Sonora's own tag edits use it.
     #[default]
     Quick,
     /// The Refresh button. It means `Changed` when every folder sits on a local disk and `Quick`

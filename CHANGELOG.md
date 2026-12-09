@@ -12,6 +12,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Recent in the Local hub gathers the plays of every connected source in one list, badged with the source each song plays from.
 - The Local hub's Home tab gathers each connected source's quick picks, recently played and shelves, playing every song and playlist through its own source.
 - Searching on the Local hub asks every connected source at once, names the source each song plays from, and starts it through that source.
+- Add single audio files, not only folders, to the local library, and curate the list from the Local Files section.
+
+### Changed
+
+- Opening the app restores the local library from its index instead of walking the configured folders; adding a folder or file, or asking for a scan, is what reads the disk.
 
 ## [0.53.0] - 2026-12-08
 

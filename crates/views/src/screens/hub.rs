@@ -4,10 +4,11 @@ use gpui::{
 };
 use i18n::t;
 use music::{Playlist, Track, TrackSource as MusicSource};
+use router::{Destination, SettingsPage, navigate};
 use state::{Hub, Playback, Sonora};
 use ui::{
-    ActiveTheme as _, Badge, Card, ClippedText, Label, Listing as _, Scrollbar, Steady, TabBar,
-    TableDelegate, TableEvent, TableState,
+    ActiveTheme as _, Badge, Button, Card, ClippedText, Label, Listing as _, Scrollbar, Steady,
+    TabBar, TableDelegate, TableEvent, TableState,
 };
 
 use crate::chrome::Chrome;
@@ -274,6 +275,9 @@ impl HubView {
                     .flex_col()
                     .gap_4()
                     .child(heading)
+                    .when(section.source.is_local(), |this| {
+                        this.child(local_controls(index, cx))
+                    })
                     .when(section.shelves.is_empty() && hub.is_loading(), |this| {
                         this.child(
                             div()
@@ -375,34 +379,14 @@ impl HubView {
                         .title()
                         .heading(("hub-source", index), 2),
                 );
-            let local_unconfigured = section.source.is_local()
-                && Sonora::global(cx).session.read(cx).local_paths().is_empty();
-
             page = page.child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_4()
                     .child(heading)
-                    .when(local_unconfigured, |this| {
-                        this.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_3()
-                                .child(
-                                    Label::new(t!("library-local-unconfigured"))
-                                        .text_color(theme.muted_foreground),
-                                )
-                                .child(
-                                    crate::shared::local::choose_button((
-                                        "hub-local-folder",
-                                        index,
-                                    ))
-                                    .outline()
-                                    .small(),
-                                ),
-                        )
+                    .when(section.source.is_local(), |this| {
+                        this.child(local_controls(index, cx))
                     })
                     .when_some(section.error.clone(), |this, _| {
                         this.child(
@@ -475,6 +459,45 @@ fn source_playlist_card(
                 hub.play_playlist(play_playlist.clone(), play_source.clone(), cx)
             });
         })
+}
+
+/// The row that lets the listener curate what the music folder scans, shown under the Local
+/// Files heading in both tabs: add a folder, add loose files, or open the full list.
+fn local_controls(index: usize, cx: &App) -> AnyElement {
+    let theme = *cx.theme();
+    let configured = !Sonora::global(cx).session.read(cx).local_paths().is_empty();
+
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .flex_wrap()
+        .when(!configured, |this| {
+            this.child(
+                Label::new(t!("library-local-unconfigured")).text_color(theme.muted_foreground),
+            )
+        })
+        .child(
+            crate::shared::local::choose_button(("hub-local-folder", index))
+                .outline()
+                .small(),
+        )
+        .child(
+            crate::shared::local::files_button(("hub-local-file", index))
+                .outline()
+                .small(),
+        )
+        .child(
+            Button::new(("hub-local-manage", index))
+                .ghost()
+                .small()
+                .icon("icons/settings.svg")
+                .label(t!("settings-music-folders"))
+                .on_click(|_, _, cx| {
+                    navigate(Destination::Settings(SettingsPage::MusicFolders), cx)
+                }),
+        )
+        .into_any_element()
 }
 
 /// A recommended song of a source. Pressing it plays it through the account that listed it,

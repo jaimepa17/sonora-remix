@@ -280,7 +280,7 @@ impl Session {
             local_revision: 0,
             local_warning: None,
             scanning: false,
-            scan_depth: ScanDepth::Quick,
+            scan_depth: ScanDepth::Cached,
             watch: None,
             reconnect: None,
             reconnecting: false,
@@ -1700,7 +1700,9 @@ impl Session {
             self.restore_empty_local(cx);
             return;
         }
-        self.rescan_local(ScanDepth::Quick, cx);
+        // Opening the app reads the index it left, so no folder is walked and no file is opened
+        // until the listener adds something or asks for a scan.
+        self.rescan_local(ScanDepth::Cached, cx);
     }
 
     /// Opens the local store with no music folders, so the playlists Sonora keeps itself are
@@ -1726,19 +1728,20 @@ impl Session {
         }));
     }
 
-    /// Whether the local library scans `path`, because it is a configured music folder or sits
-    /// inside one. Only a scanned file reaches the library, so anything else is beyond its
-    /// reach until the folder is added.
+    /// Whether the local library scans `path`, because it is a configured root or sits inside
+    /// one. Only a scanned file reaches the library, so anything else is beyond its reach until
+    /// its folder or the file itself is added.
     pub fn scans(&self, path: &Path) -> bool {
         let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        self.local_folders.iter().any(|folder| {
-            let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.clone());
-            path.starts_with(&folder)
+        self.local_folders.iter().any(|root| {
+            let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+            path.starts_with(&root)
         })
     }
 
-    /// Adds a folder to the local library, then rescans every configured folder together so
-    /// artists and albums that span more than one root merge into one, seamlessly.
+    /// Adds a folder or an audio file to the local library, then scans every configured root so
+    /// artists and albums that span more than one merge into one, seamlessly. Roots the index
+    /// already holds are trusted, so only the new one is walked.
     pub fn add_local_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.add_local_folders(vec![path], cx);
     }
@@ -1746,10 +1749,25 @@ impl Session {
     /// Same as [`Session::add_local_folder`], for a batch picked in one native dialog.
     pub fn add_local_folders(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let mut folders = self.local_folders.clone();
+        let mut changed = false;
         for path in paths {
+            // A folder added over loose files inside it takes them under its wing, so the same
+            // music is not listed twice.
+            if path.is_dir() {
+                let inside: Vec<PathBuf> = folders
+                    .iter()
+                    .filter(|root| root.is_file() && root.starts_with(&path))
+                    .cloned()
+                    .collect();
+                if !inside.is_empty() {
+                    folders.retain(|root| !inside.contains(root));
+                    self.local_order.retain(|root| !inside.contains(root));
+                    changed = true;
+                }
+            }
             if folders.iter().any(|existing| overlaps(existing, &path)) {
                 log::warn!(
-                    "session: {} overlaps an already-added local folder",
+                    "session: {} overlaps an already-added local root",
                     path.display()
                 );
                 continue;
@@ -1757,14 +1775,17 @@ impl Session {
             self.local_order.retain(|existing| existing != &path);
             self.local_order.push(path.clone());
             folders.push(path);
+            changed = true;
         }
-        if folders.len() == self.local_folders.len() {
+        if !changed {
             return;
         }
-        self.set_local_folders(folders, ScanDepth::Changed, cx);
+        // Roots already in the index are trusted, so adding one reads only what is new instead
+        // of walking every configured folder again.
+        self.set_local_folders(folders, ScanDepth::Quick, cx);
     }
 
-    /// Drops a folder from the local library and offers to put it back.
+    /// Drops a folder or file from the local library and offers to put it back.
     pub fn remove_local_folder(&mut self, path: &Path, cx: &mut Context<Self>) {
         let Some(at) = self
             .local_folders
@@ -1775,7 +1796,7 @@ impl Session {
         };
         let mut folders = self.local_folders.clone();
         let removed = folders.remove(at);
-        self.set_local_folders(folders, ScanDepth::Changed, cx);
+        self.set_local_folders(folders, ScanDepth::Quick, cx);
 
         let session = cx.entity().downgrade();
         let toast = Toast::new(Outcome::Plain, "toast-folder-removed")
@@ -1791,10 +1812,10 @@ impl Session {
         Toasts::post(toast, cx);
     }
 
-    /// Puts a folder the user just removed back where it was in the list. A folder gone from
-    /// disk is reported instead, and one that overlaps a folder added since is left alone.
+    /// Puts a folder or file the user just removed back where it was in the list. One gone from
+    /// disk is reported instead, and one that overlaps a root added since is left alone.
     fn restore_local_folder(&mut self, path: PathBuf, at: usize, cx: &mut Context<Self>) {
-        if !path.is_dir() {
+        if !path.exists() {
             Toasts::about(
                 Outcome::Warning,
                 "toast-folder-missing",
@@ -1826,7 +1847,7 @@ impl Session {
                 None => at.min(folders.len()),
             });
         folders.insert(at, path);
-        self.set_local_folders(folders, ScanDepth::Changed, cx);
+        self.set_local_folders(folders, ScanDepth::Quick, cx);
     }
 
     /// Rescans every configured local folder without changing the list, e.g. after files

@@ -18,6 +18,13 @@ pub(crate) fn choose_button(id: impl Into<ElementId>) -> Button {
         .on_click(|_, _, cx| choose_folder(cx))
 }
 
+/// The button that adds loose audio files, without watching the folders that hold them.
+pub(crate) fn files_button(id: impl Into<ElementId>) -> Button {
+    Button::new(id)
+        .label(t!("settings-add-files"))
+        .on_click(|_, _, cx| choose_files(cx))
+}
+
 /// The page shown while no local folder is set up. It fills its parent and centres itself in
 /// the part the player bar leaves uncovered.
 pub(crate) fn unconfigured(id: impl Into<ElementId>, cx: &App) -> Vacancy {
@@ -32,6 +39,28 @@ pub(crate) fn unconfigured(id: impl Into<ElementId>, cx: &App) -> Vacancy {
 
 pub(crate) fn choose_folder(cx: &mut App) {
     prompt_folder(None, cx);
+}
+
+/// Asks for audio files and adds those files alone to the local library, so the folders around
+/// them stay out of the scan.
+pub(crate) fn choose_files(cx: &mut App) {
+    let receiver = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: true,
+        prompt: None,
+    });
+    let library = Sonora::global(cx).library.clone();
+    cx.spawn(async move |cx| {
+        let Ok(Ok(Some(paths))) = receiver.await else {
+            return;
+        };
+        if paths.is_empty() {
+            return;
+        }
+        library.update(cx, |library, cx| library.add_local_folders(paths, cx));
+    })
+    .detach();
 }
 
 /// Chooses the folders for a local-only run and calls `then` once the app has switched to it.

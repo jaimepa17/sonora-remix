@@ -610,6 +610,11 @@ impl SettingsView {
             .icon("icons/folder-plus.svg")
             .small()
             .primary();
+        let add_files = local::files_button("add-local-file")
+            .label(t!("settings-add-files"))
+            .icon("icons/file-music.svg")
+            .small()
+            .outline();
 
         let scan = Scan::global(cx).read(cx);
         let scanning = scan.progress();
@@ -679,6 +684,12 @@ impl SettingsView {
             .children(list)
             .children(empty)
             .child(
+                Label::new(t!("settings-music-folders-note"))
+                    .text_color(theme.muted_foreground)
+                    .text_size(theme.text(Text::Label))
+                    .pb_2(),
+            )
+            .child(
                 div()
                     .flex()
                     .items_center()
@@ -686,6 +697,7 @@ impl SettingsView {
                     .flex_wrap()
                     .min_h(theme.metrics.list_row)
                     .child(add)
+                    .child(add_files)
                     .children(rescan.into_iter().flatten())
                     .child(div().flex_1())
                     .children(note.map(|note| {
@@ -744,8 +756,18 @@ impl SettingsView {
                             .on_click({
                                 let path = path.clone();
                                 move |_, _, _| {
-                                    if let Err(error) = open::that_detached(&path) {
-                                        log::warn!("settings: cannot open {path}: {error}");
+                                    // A file root opens the folder that holds it, since handing
+                                    // the file itself to the system would start a player.
+                                    let path = PathBuf::from(&path);
+                                    let target = match path.is_file() {
+                                        true => path.parent().unwrap_or(&path).to_path_buf(),
+                                        false => path.clone(),
+                                    };
+                                    if let Err(error) = open::that_detached(&target) {
+                                        log::warn!(
+                                            "settings: cannot open {}: {error}",
+                                            target.display()
+                                        );
                                     }
                                 }
                             }),

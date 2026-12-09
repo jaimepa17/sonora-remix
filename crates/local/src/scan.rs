@@ -103,6 +103,19 @@ pub fn scan(roots: &[PathBuf], cache_dir: &Path, index: &Index) -> Scanned {
     scan_running(roots, cache_dir, index, progress::start(), ScanDepth::Quick)
 }
 
+/// The cached read, for a test that checks it touches no root.
+#[cfg(test)]
+pub fn scan_cached(roots: &[PathBuf], cache_dir: &Path, index: &Index) -> Scanned {
+    let _scan = index.scanning();
+    scan_running(
+        roots,
+        cache_dir,
+        index,
+        progress::start(),
+        ScanDepth::Cached,
+    )
+}
+
 /// Runs only the worker reserved by the current folder request and serializes index commits.
 /// A `Refresh` settles into `Changed` or `Quick` here, by whether any root is on network storage.
 pub fn reserved(
@@ -135,6 +148,9 @@ fn scan_running(
     let started = std::time::Instant::now();
     let mut scanned = Scanned::default();
     let mut remembered = index.load();
+    if depth == ScanDepth::Cached {
+        return cached(roots, cache_dir, &remembered, &progress, started);
+    }
     if depth >= ScanDepth::Changed {
         remembered.distrust();
     }
@@ -146,6 +162,30 @@ fn scan_running(
     let mut unavailable = Vec::new();
     for root in roots {
         reached.push(root.clone());
+        // A root may be one audio file the listener added on its own, not only a folder.
+        if root.is_file() {
+            if !is_audio_file(root) {
+                continue;
+            }
+            let Some((mtime, size)) = stat(root) else {
+                unavailable.push((
+                    root.clone(),
+                    format!("cannot access file {}", root.display()),
+                ));
+                continue;
+            };
+            let known = remembered
+                .files
+                .get(root)
+                .is_some_and(|known| known.mtime == mtime && known.size == size);
+            files.push(Found {
+                path: root.clone(),
+                mtime,
+                size,
+                known,
+            });
+            continue;
+        }
         walk(
             root,
             &remembered,
@@ -310,6 +350,93 @@ fn scan_running(
         scanned.albums.len()
     );
     scanned
+}
+
+/// Rebuilds the catalogue the last scan recorded without touching any root. A folder or file the
+/// index never saw is left out, since only a real scan can learn it.
+fn cached(
+    roots: &[PathBuf],
+    cache_dir: &Path,
+    remembered: &Remembered,
+    progress: &progress::Scan,
+    started: std::time::Instant,
+) -> Scanned {
+    let mut readings = Vec::new();
+    let mut looks = Vec::new();
+    let mut seen = HashSet::new();
+    for root in roots {
+        collect_cached(root, remembered, &mut readings, &mut looks, &mut seen);
+    }
+    readings.sort_by(|left, right| left.path.cmp(&right.path));
+    looks.sort_by(|left, right| left.path.cmp(&right.path));
+    progress.found(readings.len() + looks.len());
+
+    let mut scanned = Scanned::default();
+    hang_folder_art(&mut readings, &looks, cache_dir);
+    (scanned.portraits, scanned.banners) = name_artist_art(&looks, &readings);
+    let parsed: Vec<Tagged> = readings.into_iter().map(|reading| reading.tagged).collect();
+    scanned.albums = group_albums(&parsed, &looks);
+    scanned.artists = group_artists(&parsed, &scanned.portraits, &scanned.albums);
+    scanned.tracks = parsed.into_iter().map(|tagged| tagged.track).collect();
+    music::share_text(&mut scanned.tracks);
+    log::debug!(
+        "local: restored {} tracks from the index in {}ms without walking",
+        scanned.tracks.len(),
+        started.elapsed().as_millis()
+    );
+    scanned
+}
+
+/// Takes a root from the index: a file of its own, or a folder with every child recorded under
+/// it. Folders already taken are skipped so two overlapping roots never double-count.
+fn collect_cached(
+    root: &Path,
+    remembered: &Remembered,
+    readings: &mut Vec<Reading>,
+    looks: &mut Vec<Look>,
+    seen: &mut HashSet<PathBuf>,
+) {
+    if let Some(known) = remembered.files.get(root) {
+        readings.push(Reading {
+            path: root.to_path_buf(),
+            mtime: known.mtime,
+            size: known.size,
+            tagged: known.tagged.clone(),
+            fresh: false,
+        });
+        return;
+    }
+    if !seen.insert(root.to_path_buf()) {
+        return;
+    }
+    if let Some(folder) = remembered.folders.get(root) {
+        looks.push(Look {
+            path: root.to_path_buf(),
+            mtime: folder.mtime,
+            cover: folder.cover.clone(),
+            portrait: folder.portrait.clone(),
+            banner: folder.banner.clone(),
+            fresh: false,
+        });
+    }
+    let Some(children) = remembered.children(root) else {
+        return;
+    };
+    for path in &children.files {
+        let Some(known) = remembered.files.get(path) else {
+            continue;
+        };
+        readings.push(Reading {
+            path: path.clone(),
+            mtime: known.mtime,
+            size: known.size,
+            tagged: known.tagged.clone(),
+            fresh: false,
+        });
+    }
+    for child in &children.folders {
+        collect_cached(child, remembered, readings, looks, seen);
+    }
 }
 
 /// Reads the tags of every file the index does not already hold, or of every file with `reread`.
@@ -1299,6 +1426,46 @@ mod tests {
         let second = unused("second.jpg");
         scan(roots, root.path(), &index);
         assert!(second.exists());
+    }
+
+    /// Opening the app reads the last catalogue from the index even after the files left the
+    /// disk, which is what keeps the open from walking every configured folder.
+    #[test]
+    fn a_cached_scan_restores_the_index_without_touching_a_file() {
+        let _scanning = alone();
+        let (_root, dir, index) = scratch();
+        fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("track.flac");
+        super::super::tags::tests::flac(&track, &["TITLE=Track"]);
+        let roots = std::slice::from_ref(&dir);
+
+        let first = scan(roots, &dir, &index);
+        assert_eq!(first.tracks.len(), 1);
+        let id = first.tracks[0].id.clone();
+
+        fs::remove_file(&track).unwrap();
+        let restored = scan_cached(roots, &dir, &index);
+        assert_eq!(restored.tracks.len(), 1);
+        assert_eq!(restored.tracks[0].id, id);
+
+        let rescanned = scan(roots, &dir, &index);
+        assert!(rescanned.tracks.is_empty());
+    }
+
+    /// A file added on its own brings that file and nothing from the folder around it.
+    #[test]
+    fn a_file_root_adds_only_that_file() {
+        let _scanning = alone();
+        let (_root, dir, index) = scratch();
+        fs::create_dir_all(&dir).unwrap();
+        let wanted = dir.join("wanted.flac");
+        let neighbour = dir.join("neighbour.flac");
+        super::super::tags::tests::flac(&wanted, &["TITLE=Wanted"]);
+        super::super::tags::tests::flac(&neighbour, &["TITLE=Neighbour"]);
+
+        let scanned = scan(std::slice::from_ref(&wanted), &dir, &index);
+        assert_eq!(scanned.tracks.len(), 1);
+        assert_eq!(scanned.tracks[0].name, "Wanted");
     }
 
     #[test]
