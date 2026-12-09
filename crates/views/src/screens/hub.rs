@@ -4,7 +4,7 @@ use gpui::{
 };
 use i18n::t;
 use music::{Playlist, Track, TrackSource as MusicSource};
-use state::{Hub, Playback};
+use state::{Hub, Playback, Sonora};
 use ui::{
     ActiveTheme as _, Badge, Card, ClippedText, Label, Listing as _, Scrollbar, Steady, TabBar,
     TableDelegate, TableEvent, TableState,
@@ -218,6 +218,8 @@ impl HubView {
                         .title()
                         .heading(("hub-source", index), 2),
                 );
+            let local_unconfigured = section.source.is_local()
+                && Sonora::global(cx).session.read(cx).local_paths().is_empty();
 
             page = page.child(
                 div()
@@ -225,6 +227,26 @@ impl HubView {
                     .flex_col()
                     .gap_4()
                     .child(heading)
+                    .when(local_unconfigured, |this| {
+                        this.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    Label::new(t!("library-local-unconfigured"))
+                                        .text_color(theme.muted_foreground),
+                                )
+                                .child(
+                                    crate::shared::local::choose_button((
+                                        "hub-local-folder",
+                                        index,
+                                    ))
+                                    .outline()
+                                    .small(),
+                                ),
+                        )
+                    })
                     .when_some(section.error.clone(), |this, _| {
                         this.child(
                             Label::new(t!("hub-source-failed"))

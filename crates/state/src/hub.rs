@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use gpui::{App, Context, Entity, Task};
+use gpui::{Context, Entity, Task};
 use music::{Catalog, MusicApi, Playlist, Shape, Track, TrackSource};
 
 use crate::{Io, Origin, Outcome, Playback, Session, Toasts, join};
@@ -36,7 +36,22 @@ pub struct Hub {
 }
 
 impl Hub {
-    pub fn new(session: Entity<Session>, playback: Entity<Playback>, cx: &mut App) -> Self {
+    pub fn new(
+        session: Entity<Session>,
+        playback: Entity<Playback>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // The page can open before the stored accounts and the local scan have finished. Each
+        // one notifies the session as it lands, so the hub reads again once more sources exist.
+        cx.observe(&session, |this, _, cx| {
+            let session = this.session.read(cx);
+            let available =
+                session.live_slugs().count() + usize::from(session.local_client().is_some());
+            if !this.loading && this.sections.len() < available {
+                this.refresh(cx);
+            }
+        })
+        .detach();
         Self {
             session,
             playback,
@@ -135,7 +150,14 @@ impl Hub {
             this.update(cx, |this, cx| {
                 this.loading = false;
                 this.task = None;
-                cx.notify();
+                let session = this.session.read(cx);
+                let available =
+                    session.live_slugs().count() + usize::from(session.local_client().is_some());
+                if this.sections.len() < available {
+                    this.refresh(cx);
+                } else {
+                    cx.notify();
+                }
             })
             .ok();
         }));

@@ -809,8 +809,14 @@ impl Root {
         };
         Some(match destination {
             Destination::Home => {
-                let home = self.screens.home.clone();
-                Box::new(move |cx| home.read(cx).is_loading(cx))
+                let local = Sonora::global(cx).session.read(cx).local_only();
+                if local {
+                    let hub = Sonora::global(cx).hub.clone();
+                    Box::new(move |cx| hub.read(cx).is_loading())
+                } else {
+                    let home = self.screens.home.clone();
+                    Box::new(move |cx| home.read(cx).is_loading(cx))
+                }
             }
             Destination::Hub => {
                 let hub = Sonora::global(cx).hub.clone();
@@ -875,7 +881,13 @@ impl Root {
     fn reload_page(&mut self, destination: Destination, cx: &mut Context<Self>) {
         let library = Sonora::global(cx).library.clone();
         match destination {
-            Destination::Home => self.screens.home.update(cx, |home, cx| home.refresh(cx)),
+            Destination::Home => {
+                if Sonora::global(cx).session.read(cx).local_only() {
+                    self.screens.hub.update(cx, |hub, cx| hub.refresh(cx));
+                } else {
+                    self.screens.home.update(cx, |home, cx| home.refresh(cx));
+                }
+            }
             Destination::Hub => self.screens.hub.update(cx, |hub, cx| hub.refresh(cx)),
             Destination::History => {
                 let history = Sonora::global(cx).history.clone();
@@ -1169,7 +1181,14 @@ impl Root {
 
         let content: AnyView = match destination {
             Destination::Fullscreen => return,
-            Destination::Home => self.screens.home.clone().into(),
+            Destination::Home => {
+                if Sonora::global(cx).session.read(cx).local_only() {
+                    self.screens.hub.update(cx, |hub, cx| hub.refresh(cx));
+                    self.screens.hub.clone().into()
+                } else {
+                    self.screens.home.clone().into()
+                }
+            }
             Destination::Hub => {
                 self.screens.hub.update(cx, |hub, cx| hub.refresh(cx));
                 self.screens.hub.clone().into()
