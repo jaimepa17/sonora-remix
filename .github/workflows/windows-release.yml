@@ -13,7 +13,7 @@ jobs:
     name: windows portable
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The repository pins its toolchain in rust-toolchain.toml. `rustup show` installs it
       # and its components on the runner before cargo runs.
@@ -70,7 +70,7 @@ jobs:
 
       - name: release
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
           name: Sonora Remix ${{ github.ref_name }}
