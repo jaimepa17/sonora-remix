@@ -21,6 +21,7 @@ use crate::shared::tracks::{LIBRARY_COLUMNS, TrackSource as TableSource, TrackTa
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HubTab {
+    Home,
     Playlists,
     Songs,
 }
@@ -95,7 +96,7 @@ impl HubView {
             scrollbar,
             table,
             width: Steady::default(),
-            tab: HubTab::Playlists,
+            tab: HubTab::Home,
         }
     }
 
@@ -136,6 +137,7 @@ impl HubView {
         TabBar::segmented(
             "hub-tabs",
             [
+                (HubTab::Home, t!("nav-home")),
                 (HubTab::Playlists, t!("nav-playlists")),
                 (HubTab::Songs, t!("nav-songs")),
             ],
@@ -144,6 +146,161 @@ impl HubView {
         )
         .name(t!("nav-hub"))
         .max_w_full()
+    }
+
+    /// Each source's recommendations above its playlists: the provider's quick picks, what it
+    /// lists as played lately, and its shelves reduced to the songs and playlists the hub can
+    /// play without leaving the page.
+    fn recommendations(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let hub = self.hub.read(cx);
+        let layout = CardGrid::layout(self.width.get(), window);
+        let theme = *cx.theme();
+
+        if hub.is_loading() && hub.sections().is_empty() {
+            return div()
+                .flex()
+                .flex_wrap()
+                .w_full()
+                .gap_x(layout.gap)
+                .gap_y_6()
+                .children((0..6usize).map(|place| {
+                    Card::skeleton(("hub-pending", place))
+                        .tile(layout.card)
+                        .into_any_element()
+                }))
+                .into_any_element();
+        }
+        if hub.sections().is_empty() {
+            return Label::new(t!("hub-no-sources"))
+                .vacant()
+                .status("hub-no-sources")
+                .into_any_element();
+        }
+
+        let mut page = div().flex().flex_col().gap_8();
+        for (index, section) in hub.sections().iter().enumerate() {
+            let mark = match section.source.is_local() {
+                true => crate::shared::blend::LOCAL_MARK,
+                false => {
+                    ProviderMark::of(section.source.provider_slug().unwrap_or_default()).logo()
+                }
+            };
+            let heading = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(Badge::icon(mark))
+                .child(
+                    Label::new(SharedString::from(section.name.clone()))
+                        .title()
+                        .heading(("hub-source", index), 2),
+                );
+
+            let mut shelves = div().flex().flex_col().gap_6();
+            for (shelf_index, shelf) in section.shelves.iter().enumerate() {
+                let total = shelf.tracks.len() + shelf.playlists.len();
+                let tracks = shelf.tracks.iter().enumerate().map(|(place, track)| {
+                    source_track_card(
+                        (
+                            "hub-recommendation",
+                            index * 100_000 + shelf_index * 1_000 + place,
+                        ),
+                        track,
+                        &section.source,
+                        &section.name,
+                        &self.playback,
+                        cx,
+                    )
+                    .tile(layout.card)
+                    .flat()
+                    .aria_position_in_set(place + 1)
+                    .aria_size_of_set(total)
+                    .into_any_element()
+                });
+                let playlists = shelf.playlists.iter().enumerate().map(|(place, playlist)| {
+                    let place = shelf.tracks.len() + place;
+                    let card = match section.source.is_local() {
+                        true => cards::playlist_card(
+                            (
+                                "hub-recommendation",
+                                index * 100_000 + shelf_index * 1_000 + place,
+                            ),
+                            playlist,
+                            &self.playback,
+                            cx,
+                        ),
+                        false => source_playlist_card(
+                            (
+                                "hub-recommendation",
+                                index * 100_000 + shelf_index * 1_000 + place,
+                            ),
+                            playlist,
+                            &section.source,
+                            &section.name,
+                            self.hub.clone(),
+                        ),
+                    };
+                    card.tile(layout.card)
+                        .flat()
+                        .aria_position_in_set(place + 1)
+                        .aria_size_of_set(total)
+                        .into_any_element()
+                });
+
+                shelves = shelves.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(
+                            Label::new(i18n::translate(&shelf.title))
+                                .heading(("hub-shelf", index * 100 + shelf_index), 3),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .w_full()
+                                .gap_x(layout.gap)
+                                .gap_y_6()
+                                .children(tracks.chain(playlists)),
+                        ),
+                );
+            }
+
+            page = page.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(heading)
+                    .when(section.shelves.is_empty() && hub.is_loading(), |this| {
+                        this.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .w_full()
+                                .gap_x(layout.gap)
+                                .gap_y_6()
+                                .children((0..3usize).map(|place| {
+                                    Card::skeleton(("hub-home-pending", index * 10 + place))
+                                        .tile(layout.card)
+                                        .into_any_element()
+                                })),
+                        )
+                    })
+                    .when(section.shelves.is_empty() && !hub.is_loading(), |this| {
+                        this.child(
+                            Label::new(t!("hub-no-recommendations"))
+                                .vacant()
+                                .status(("hub-no-recommendations", index)),
+                        )
+                    })
+                    .child(shelves)
+                    .child(div().h(theme.metrics.inset)),
+            );
+        }
+        page.into_any_element()
     }
 
     fn playlists(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
@@ -320,6 +477,37 @@ fn source_playlist_card(
         })
 }
 
+/// A recommended song of a source. Pressing it plays it through the account that listed it,
+/// and its play control toggles the song while it is the one on air.
+fn source_track_card(
+    id: impl Into<gpui::ElementId>,
+    track: &Track,
+    source: &MusicSource,
+    provider: &str,
+    playback: &Entity<Playback>,
+    cx: &App,
+) -> Card {
+    let mark = match source.is_local() {
+        true => crate::shared::blend::LOCAL_MARK,
+        false => ProviderMark::of(source.provider_slug().unwrap_or_default()).logo(),
+    };
+    let (current, playing) = cards::track_status(track, playback, cx);
+    let toggled = playback.clone();
+    let started = playback.clone();
+    let resumed = track.clone();
+    let pressed = playback.clone();
+    let restarted = track.clone();
+
+    cards::track_card(id, track, playback, cx)
+        .mark(mark, SharedString::from(provider.to_owned()))
+        .meta(ClippedText::new("meta", track.artists.clone()))
+        .play(playing, move |_, _, cx| match current {
+            true => toggled.update(cx, |playback, cx| playback.toggle_play(cx)),
+            false => started.update(cx, |playback, cx| playback.play(&resumed, cx)),
+        })
+        .press(move |_, _, cx| pressed.update(cx, |playback, cx| playback.play(&restarted, cx)))
+}
+
 impl Render for HubView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pad = cx.theme().metrics.inset;
@@ -339,6 +527,17 @@ impl Render for HubView {
             .child(header);
 
         match self.tab {
+            HubTab::Home => div()
+                .size_full()
+                .child(
+                    page.child(
+                        div()
+                            .px(pad)
+                            .pt(pad)
+                            .child(self.recommendations(window, cx)),
+                    ),
+                )
+                .into_any_element(),
             HubTab::Songs => div()
                 .size_full()
                 .child(page.table(&self.table))

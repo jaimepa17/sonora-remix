@@ -60,6 +60,7 @@ nav-hub = Toda la música
 hub-eyebrow = Centro local
 hub-source-failed = No se pudo cargar esta fuente
 hub-no-playlists = No hay listas aquí
+hub-no-recommendations = Esta fuente aún no tiene recomendaciones
 hub-no-sources = Conecta una fuente para reunir su música aquí
 hub-sources = { $count ->
     [one] { $count } fuente

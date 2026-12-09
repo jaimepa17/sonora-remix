@@ -10,6 +10,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Recent in the Local hub gathers the plays of every connected source in one list, badged with the source each song plays from.
+- The Local hub's Home tab gathers each connected source's quick picks, recently played and shelves, playing every song and playlist through its own source.
 
 ## [0.53.0] - 2026-12-08
 
