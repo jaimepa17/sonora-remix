@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -14,7 +14,7 @@ use music::vault::Vault;
 use music::{
     Analyzer, Ask, Contributor, Features, ItemId, Meter, MusicApi, PlaybackConfig,
     PlaybackEvent as BackendEvent, PlaybackEvents, PlaybackFactory, Player, Quality, RadioSeed,
-    Spectrum, Track, TrackId, TrackSignal, Transcode, Tuning,
+    Spectrum, Track, TrackId, TrackSignal, TrackSource, Transcode, Tuning,
 };
 use ui::{Pin, PinKind};
 
@@ -693,6 +693,15 @@ pub struct Playback {
     on_air: OnAir,
     engine: Option<Box<dyn Player>>,
     local_engine: Option<Box<dyn Player>>,
+    /// Engines of sources kept in the background, by account. The active account and local files
+    /// keep their own fields above.
+    extra: HashMap<TrackSource, Box<dyn Player>>,
+    /// The event pump of each background engine, dropped with the engine.
+    extra_tasks: HashMap<TrackSource, Task<()>>,
+    /// The source of the track loaded now, so events from every other engine are ignored.
+    source: Option<TrackSource>,
+    /// The account whose engine is `engine`, the one that drives the window.
+    active_source: Option<TrackSource>,
     session: Entity<Session>,
     queue: Entity<Queue>,
     settings: Entity<AppSettings>,
@@ -917,6 +926,10 @@ impl Playback {
             track: None,
             engine: None,
             local_engine: None,
+            extra: HashMap::new(),
+            extra_tasks: HashMap::new(),
+            source: None,
+            active_source: None,
             session,
             queue,
             settings,
@@ -1259,16 +1272,35 @@ impl Playback {
         self.load_after(track, Start::Pick, cx);
     }
 
-    /// The engine a track id belongs to: local files have their own.
-    fn engine_for(&self, id: &TrackId) -> Option<&dyn Player> {
-        match id.plays_locally() {
-            true => self.local_engine.as_deref(),
-            false => self.engine.as_deref(),
+    /// The source a track plays from: the one it carries, or the active account for a track that
+    /// predates sources, and the music folder for a file or a station.
+    fn source_of(&self, track: &Track) -> TrackSource {
+        if let Some(source) = &track.meta.source {
+            return source.clone();
+        }
+        match track.id.as_ref() {
+            Some(id) if id.plays_locally() => TrackSource::Local,
+            _ => self
+                .active_source
+                .clone()
+                .unwrap_or_else(|| TrackSource::provider("")),
+        }
+    }
+
+    /// The engine a source plays through: local files, the active account, or one kept live in
+    /// the background for a mixed playlist.
+    fn engine_for_source(&self, source: &TrackSource) -> Option<&dyn Player> {
+        match source {
+            TrackSource::Local => self.local_engine.as_deref(),
+            TrackSource::Provider(_) if self.active_source.as_ref() == Some(source) => {
+                self.engine.as_deref()
+            }
+            TrackSource::Provider(_) => self.extra.get(source).map(|engine| engine.as_ref()),
         }
     }
 
     fn active_engine(&self) -> Option<&dyn Player> {
-        self.engine_for(self.track.as_ref()?.id.as_ref()?)
+        self.engine_for_source(self.source.as_ref()?)
     }
 
     /// The spectrum of the music on its way into the equalizer, on every output.
@@ -1291,7 +1323,7 @@ impl Playback {
     /// what its engine reported about the track's sound, `None` inside until it opened it.
     pub fn track_signal(&self) -> Option<Option<&TrackSignal>> {
         let id = self.track.as_ref()?.id.as_ref()?;
-        self.engine_for(id)?;
+        self.active_engine()?;
         Some(
             self.signals
                 .iter()
@@ -1312,19 +1344,29 @@ impl Playback {
         cx.notify();
     }
 
-    /// Pauses the engine the new track does not belong to, so the two never sound at once. A
-    /// station that played there is stopped, or its broadcast would keep downloading.
-    fn silence_other(&self, id: &TrackId) {
-        let other = match id.plays_locally() {
-            true => self.engine.as_deref(),
-            false => self.local_engine.as_deref(),
-        };
-        let Some(engine) = other else {
-            return;
-        };
-        match self.listen_mode().holds_place() {
+    /// Pauses every engine the new track does not belong to, so two sources never sound at once.
+    /// A station that played there is stopped, or its broadcast would keep downloading.
+    fn silence_other(&self, source: &TrackSource) {
+        let holds = self.listen_mode().holds_place();
+        let hush = |engine: &dyn Player| match holds {
             true => engine.pause(),
             false => engine.stop(),
+        };
+        if source != &TrackSource::Local
+            && let Some(engine) = self.local_engine.as_deref()
+        {
+            hush(engine);
+        }
+        if let Some(active) = &self.active_source
+            && active != source
+            && let Some(engine) = self.engine.as_deref()
+        {
+            hush(engine);
+        }
+        for (known, engine) in &self.extra {
+            if known != source {
+                hush(engine.as_ref());
+            }
         }
     }
 
@@ -1341,16 +1383,17 @@ impl Playback {
         let Some(id) = track.id.as_ref() else {
             return;
         };
-        if self.engine_for(id).is_none() {
+        let source = self.source_of(track);
+        if self.engine_for_source(&source).is_none() {
             return;
         }
         if !track.playable || self.track.as_ref().and_then(|track| track.id.as_ref()) == Some(id) {
             return;
         }
-        // A gapless join only ever happens inside one engine. Lining a track up in the engine
-        // the current track does not play through would join it to whatever that engine last
-        // held, and the load that follows would resume that track instead of this one.
-        let segue = segue && id.plays_locally() == self.local_active();
+        // A gapless join only ever happens inside one engine. Lining a track up in another
+        // engine would join it to whatever that engine last held, and the load that follows
+        // would resume that track instead of this one.
+        let segue = segue && self.source.as_ref() == Some(&source);
         if self
             .preloaded
             .as_ref()
@@ -1362,7 +1405,7 @@ impl Playback {
             id: id.clone(),
             segue,
         });
-        let Some(engine) = self.engine_for(id) else {
+        let Some(engine) = self.engine_for_source(&source) else {
             return;
         };
         if let Err(error) = engine.preload(id, segue) {
@@ -1387,8 +1430,12 @@ impl Playback {
             true => at,
             false => Duration::ZERO,
         };
-        let is_local = id.plays_locally();
-        if !is_local {
+        let source = self.source_of(track);
+        let mut track = track.clone();
+        if track.meta.source.is_none() {
+            track.meta.edit(|meta| meta.source = Some(source.clone()));
+        }
+        if self.active_source.as_ref() == Some(&source) {
             match self.refused {
                 Some(Refusal::Keys) => return self.refuse(cx),
                 Some(Refusal::SignIn) => return self.gate(cx),
@@ -1402,10 +1449,17 @@ impl Playback {
         if let Some(reason) = self.reason(&id, cx) {
             return Self::unreachable(reason, start, cx);
         }
-        if self.engine_for(&id).is_none() {
-            return;
+        if !self.ensure_engine(&source, cx) {
+            return self.failed(
+                format!(
+                    "{} comes from {}, which is not signed in",
+                    track.name,
+                    source.provider_slug().unwrap_or("another source")
+                ),
+                cx,
+            );
         }
-        self.silence_other(&id);
+        self.silence_other(&source);
         if !matches!(start, Start::Segue | Start::Retry) {
             self.failures = 0;
         }
@@ -1414,7 +1468,8 @@ impl Playback {
         }
 
         // a station tuned in again starts bare, rather than as the song it last named
-        self.track = Some(self.on_air.reset(track));
+        self.source = Some(source.clone());
+        self.track = Some(self.on_air.reset(&track));
         self.state = PlaybackState::Loading;
         self.position = at;
         self.clock.reset(at, false);
@@ -1439,11 +1494,14 @@ impl Playback {
                 if this.intent == Intent::Pause {
                     return this.hold(at, cx);
                 }
-                let Some(engine) = this.engine_for(&id) else {
+                let Some(engine) = this.engine_for_source(&source) else {
                     return;
                 };
                 this.line_up(engine, cx);
-                engine.within(this.collection_for(&id, cx).as_ref());
+                let collection = (this.active_source.as_ref() == Some(&source))
+                    .then(|| this.collection_for(&id, cx))
+                    .flatten();
+                engine.within(collection.as_ref());
                 if let Err(error) = engine.load(&id, at, start == Start::Segue) {
                     let reason = crate::blamed(&error, cx);
                     this.failed(reason, cx);
@@ -2615,6 +2673,9 @@ impl Playback {
         if let Some(engine) = &self.engine {
             engine.repeat(repeat);
         }
+        for engine in self.extra.values() {
+            engine.repeat(repeat);
+        }
         self.suggest_similar(false, cx);
         cx.notify();
     }
@@ -2623,9 +2684,19 @@ impl Playback {
     /// another app reaches, ahead of a load and whenever the queue changes.
     fn line_up(&self, engine: &dyn Player, cx: &App) {
         let queue = self.queue.read(cx);
-        // the line ends at a song the provider cannot play, such as a local file, which another
-        // engine plays in between
-        let upcoming = queue.connect_upcoming().take(lined_up(queue)).collect();
+        // the line ends at a song another source plays, such as a local file or a track of a
+        // different account, which this engine cannot load
+        let source = self.source.as_ref();
+        let active = self.active_source.as_ref();
+        let upcoming = queue
+            .connect_upcoming_with_source()
+            .filter(|(entry_source, _)| match entry_source {
+                Some(entry) => Some(*entry) == source,
+                None => active == source,
+            })
+            .map(|(_, row)| row)
+            .take(lined_up(queue))
+            .collect();
         engine.lineup(upcoming);
     }
 
@@ -3062,11 +3133,15 @@ impl Playback {
         else {
             return;
         };
-        let Some(engine) = self.engine_for(id) else {
+        let source = self.source_of(&track);
+        let Some(engine) = self.engine_for_source(&source) else {
             return;
         };
         self.line_up(engine, cx);
-        engine.within(self.collection_for(id, cx).as_ref());
+        let collection = (self.active_source.as_ref() == Some(&source))
+            .then(|| self.collection_for(id, cx))
+            .flatten();
+        engine.within(collection.as_ref());
         match engine.load_paused_at(id, at) {
             Ok(()) => {
                 self.resume_ready = true;
@@ -3634,6 +3709,9 @@ impl Playback {
         if let Some(engine) = self.local_engine.as_ref() {
             engine.set_gain(level);
         }
+        for engine in self.extra.values() {
+            engine.set_gain(level);
+        }
     }
 
     pub fn normalisation(&self) -> bool {
@@ -3860,6 +3938,9 @@ impl Playback {
             Some(true) if refetch => self.reopen(false, None, false, cx),
             _ => {}
         }
+        for engine in self.extra.values() {
+            let _ = engine.retune(tuning);
+        }
         cx.notify();
     }
 
@@ -4060,7 +4141,16 @@ impl Playback {
     fn start_engine(&mut self, playback: Arc<dyn PlaybackFactory>, cx: &mut Context<Self>) {
         let (engine, events) = playback.start(self.config());
 
-        self.listen(events, false, cx);
+        self.active_source = self
+            .session
+            .read(cx)
+            .streaming_slug()
+            .map(TrackSource::provider);
+        let source = self
+            .active_source
+            .clone()
+            .unwrap_or_else(|| TrackSource::provider(""));
+        self.listen(events, source, cx);
         engine.repeat(self.repeat);
         self.engine = Some(engine);
         self.refused = None;
@@ -4076,9 +4166,54 @@ impl Playback {
     fn start_local_engine(&mut self, playback: Arc<dyn PlaybackFactory>, cx: &mut Context<Self>) {
         let (engine, events) = playback.start(self.config());
 
-        self.listen(events, true, cx);
+        self.listen(events, TrackSource::Local, cx);
         self.local_engine = Some(engine);
         self.prepare_resume(cx);
+    }
+
+    /// Builds the engine of a source kept in the background, so a mixed playlist can play one of
+    /// its tracks without making that account the active profile.
+    fn start_provider_engine(
+        &mut self,
+        source: TrackSource,
+        playback: Arc<dyn PlaybackFactory>,
+        cx: &mut Context<Self>,
+    ) {
+        let (engine, events) = playback.start(self.config());
+        engine.repeat(self.repeat);
+        self.listen(events, source.clone(), cx);
+        self.extra.insert(source, engine);
+    }
+
+    /// Starts the engine a source plays through when it is not running. Answers whether one is
+    /// available now, which needs the source to be signed in.
+    fn ensure_engine(&mut self, source: &TrackSource, cx: &mut Context<Self>) -> bool {
+        if self.engine_for_source(source).is_some() {
+            return true;
+        }
+        match source {
+            TrackSource::Local => {
+                let Some(playback) = self.session.read(cx).local_playback() else {
+                    return false;
+                };
+                self.start_local_engine(playback, cx);
+                true
+            }
+            TrackSource::Provider(_) if self.active_source.as_ref() == Some(source) => {
+                let Some(playback) = self.session.read(cx).playback() else {
+                    return false;
+                };
+                self.start_engine(playback, cx);
+                true
+            }
+            TrackSource::Provider(slug) => {
+                let Some(playback) = self.session.read(cx).playback_for_slug(slug) else {
+                    return false;
+                };
+                self.start_provider_engine(source.clone(), playback, cx);
+                true
+            }
+        }
     }
 
     /// Shows `fresh` as the playing track when it is a newer copy of the same one, leaving the
@@ -4137,7 +4272,7 @@ impl Playback {
             };
             self.resume_ready = !playing;
             self.clock.reset(self.position, false);
-            if let Some(engine) = self.engine_for(id) {
+            if let Some(engine) = self.engine_for_source(&TrackSource::Local) {
                 let reopened = match playing {
                     true => engine.load(id, self.position, false),
                     false => engine.load_paused_at(id, self.position),
@@ -4156,31 +4291,54 @@ impl Playback {
     }
 
     /// Pumps an engine's events into `on_backend_event` until the engine is dropped.
-    fn listen(&mut self, mut events: Box<dyn PlaybackEvents>, local: bool, cx: &mut Context<Self>) {
-        let task = Some(cx.spawn(async move |this, cx| {
+    fn listen(
+        &mut self,
+        mut events: Box<dyn PlaybackEvents>,
+        source: TrackSource,
+        cx: &mut Context<Self>,
+    ) {
+        let pump_source = source.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let source = pump_source;
             while let Some(event) = events.next().await {
                 if this
-                    .update(cx, |this, cx| this.on_backend_event(event, local, cx))
+                    .update(cx, |this, cx| {
+                        this.on_backend_event(event, source.clone(), cx)
+                    })
                     .is_err()
                 {
                     break;
                 }
             }
-        }));
-        match local {
-            true => self.local_task = task,
-            false => self.task = task,
+        });
+        match &source {
+            TrackSource::Local => self.local_task = Some(task),
+            TrackSource::Provider(_) if self.active_source.as_ref() == Some(&source) => {
+                self.task = Some(task);
+            }
+            TrackSource::Provider(_) => {
+                self.extra_tasks.insert(source, task);
+            }
         }
     }
 
     /// Applies what an engine reports. Events from the engine not playing the current track,
     /// or about another track, are dropped, so a late event from a previous load cannot move
     /// the clock.
-    fn on_backend_event(&mut self, event: BackendEvent, local: bool, cx: &mut Context<Self>) {
+    fn on_backend_event(
+        &mut self,
+        event: BackendEvent,
+        source: TrackSource,
+        cx: &mut Context<Self>,
+    ) {
         // an engine whose output has to reopen is rebuilt whether it plays the current track
-        // or sits idle, since a dead engine would take the next track and play nothing
+        // or sits idle, since a dead engine would take the next track and play nothing. The
+        // active account and local files own the device settings; a background engine simply
+        // waits for its next load to open the new output.
         if let BackendEvent::OutputChanged { heard } = event {
-            self.restart_output(local, heard, cx);
+            if source == TrackSource::Local || self.active_source.as_ref() == Some(&source) {
+                self.restart_output(source == TrackSource::Local, heard, cx);
+            }
             return;
         }
         // kept for whichever track it names, since a queued track reports before it plays
@@ -4191,12 +4349,14 @@ impl Playback {
         // another app asked the engine for something, which Devices carries out as it does a
         // command over Connect. It reads playback while it runs, so it waits for this update.
         if let BackendEvent::Commanded(command) = event {
-            if let Some(devices) = self.devices.as_ref().and_then(|devices| devices.upgrade()) {
+            if self.active_source.as_ref() == Some(&source)
+                && let Some(devices) = self.devices.as_ref().and_then(|devices| devices.upgrade())
+            {
                 cx.defer(move |cx| devices.update(cx, |devices, cx| devices.run(command, cx)));
             }
             return;
         }
-        if local != self.local_active() {
+        if self.source.as_ref() != Some(&source) {
             return;
         }
         let current_id = self.track.as_ref().and_then(|track| track.id.as_ref());
@@ -4446,6 +4606,9 @@ impl Playback {
     fn teardown(&mut self, cx: &mut Context<Self>) {
         self.task = None;
         self.engine = None;
+        self.extra.clear();
+        self.extra_tasks.clear();
+        self.active_source = None;
         self.signals.retain(|(id, _)| id.plays_locally());
         self.on_air.forget_covers();
 

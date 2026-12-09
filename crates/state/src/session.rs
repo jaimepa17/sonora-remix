@@ -134,6 +134,15 @@ pub enum Source {
     },
 }
 
+/// A provider account kept signed in for playback, whether or not it drives the library. The
+/// local hub keeps every stored source here, so a mixed playlist can play each track through the
+/// account it came from without making that account the active profile.
+struct Live {
+    api: Arc<dyn MusicApi>,
+    playback: Arc<dyn PlaybackFactory>,
+    features: Features,
+}
+
 pub struct Session {
     state: SessionState,
     providers: Vec<Arc<dyn MusicProvider>>,
@@ -145,6 +154,11 @@ pub struct Session {
     passed: Vec<usize>,
     error: Option<(usize, Failure)>,
     settings: Entity<AppSettings>,
+    /// Every stored account kept signed in, by the slug it signs in under. The active account is
+    /// here too, so playback can find any source without asking which profile owns the window.
+    live: HashMap<&'static str, Live>,
+    /// Restores of further accounts under way, so one source is tried once.
+    restoring: HashMap<&'static str, Task<()>>,
     client: Option<Arc<dyn MusicApi>>,
     catalog: Option<Arc<CatalogSource>>,
     playback: Option<Arc<dyn PlaybackFactory>>,
@@ -237,6 +251,8 @@ impl Session {
             passed: Vec::new(),
             error: None,
             settings,
+            live: HashMap::new(),
+            restoring: HashMap::new(),
             client: None,
             catalog: None,
             playback: None,
@@ -614,6 +630,7 @@ impl Session {
         if self.active == Some(index) && matches!(self.state, SessionState::SignedIn(_)) {
             return;
         }
+        self.park_active();
         self.release(cx);
         self.local_only = false;
         self.active = Some(index);
@@ -882,6 +899,7 @@ impl Session {
             return;
         };
         self.restore_at(active, cx);
+        self.restore_others(cx);
     }
 
     fn restore_at(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -910,6 +928,107 @@ impl Session {
             })
             .ok();
         }));
+    }
+
+    /// Keeps the account driving the window in the live map before a switch or a release lets
+    /// go of it, so the other sources can still reach it.
+    fn park_active(&mut self) {
+        let Some(index) = self.active else {
+            return;
+        };
+        let (Some(api), Some(playback)) = (self.client.clone(), self.playback.clone()) else {
+            return;
+        };
+        self.live.insert(
+            self.providers[index].slug(),
+            Live {
+                api,
+                playback,
+                features: self.features.clone(),
+            },
+        );
+    }
+
+    /// Opens every other stored account in the background, so a mixed playlist can play a track
+    /// from any of them while a different account drives the library.
+    fn restore_others(&mut self, cx: &mut Context<Self>) {
+        let active = self.active;
+        for (index, provider) in self.providers.iter().enumerate() {
+            if Some(index) == active || !provider.stored() {
+                continue;
+            }
+            let slug = provider.slug();
+            if self.live.contains_key(slug) || self.restoring.contains_key(slug) {
+                continue;
+            }
+            let provider = provider.clone();
+            let io = self.io.clone();
+            self.restoring.insert(
+                slug,
+                cx.spawn(async move |this, cx| {
+                    let restored = join(io.spawn(async move { provider.restore().await })).await;
+                    this.update(cx, |this, cx| {
+                        this.restoring.remove(slug);
+                        match restored {
+                            Ok(Some(session)) => {
+                                this.live.insert(
+                                    slug,
+                                    Live {
+                                        api: session.api,
+                                        playback: session.playback,
+                                        features: session.features,
+                                    },
+                                );
+                                log::info!("session: {slug} is live for playback");
+                                cx.notify();
+                            }
+                            Ok(None) => {
+                                log::debug!("session: {slug} has nothing stored to keep live");
+                            }
+                            Err(error) => {
+                                log::warn!("session: cannot keep {slug} live: {error:#}");
+                            }
+                        }
+                    })
+                    .ok();
+                }),
+            );
+        }
+    }
+
+    /// The playback factory of a source, whether it is the active account or one kept in the
+    /// background.
+    pub fn playback_for_slug(&self, slug: &str) -> Option<Arc<dyn PlaybackFactory>> {
+        if self
+            .active
+            .and_then(|index| self.providers.get(index))
+            .is_some_and(|provider| provider.slug() == slug)
+        {
+            return self.playback.clone();
+        }
+        self.live.get(slug).map(|live| live.playback.clone())
+    }
+
+    /// The client of a source kept live in the background, or of the active account.
+    pub fn client_for_slug(&self, slug: &str) -> Option<Arc<dyn MusicApi>> {
+        if self
+            .active
+            .and_then(|index| self.providers.get(index))
+            .is_some_and(|provider| provider.slug() == slug)
+        {
+            return self.client.clone();
+        }
+        self.live.get(slug).map(|live| live.api.clone())
+    }
+
+    /// What a source kept live in the background can do.
+    pub fn features_for_slug(&self, slug: &str) -> Option<&Features> {
+        self.live.get(slug).map(|live| &live.features)
+    }
+
+    /// Every source account kept signed in, the active one included.
+    pub fn live_slugs(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.live.keys().copied()
     }
 
     /// Moves past a provider whose stored sign-in did not open, to the next provider with an
@@ -1281,6 +1400,7 @@ impl Session {
             self.providers[awaiting].abandon();
         }
         if let Some(index) = target {
+            self.live.remove(self.providers[index].slug());
             self.providers[index].sign_out();
         }
         self.release(cx);
@@ -1374,6 +1494,14 @@ impl Session {
         self.error = self.error.take().filter(|(failed, _)| *failed != index);
         self.passed.clear();
         let slug = self.providers[index].slug();
+        self.live.insert(
+            slug,
+            Live {
+                api: session.api.clone(),
+                playback: session.playback.clone(),
+                features: session.features.clone(),
+            },
+        );
         self.keep_spares();
         self.settings.update(cx, |settings, cx| {
             settings.set_provider(slug, cx);
@@ -1389,6 +1517,7 @@ impl Session {
         self.start_heartbeat(cx);
         cx.notify();
         cx.emit(SessionEvent::SignedIn);
+        self.restore_others(cx);
     }
 
     fn drop_previous_session(&mut self, cx: &mut Context<Self>) {

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use music::connect::QueuedTrack;
-use music::{ArtistRef, ItemId, ReleaseDate, Track, TrackId, TrackMeta};
+use music::{ArtistRef, ItemId, ReleaseDate, Track, TrackId, TrackMeta, TrackSource};
 use serde::{Deserialize, Serialize};
 
 mod sections;
@@ -720,6 +720,17 @@ impl<O: Clone + PartialEq> Order<O> {
     /// device shows what plays on here once the collection runs out. Local files stay out.
     pub fn connect_upcoming(&self) -> impl Iterator<Item = QueuedTrack> + '_ {
         self.upcoming.iter().filter_map(connect_entry)
+    }
+
+    /// The upcoming play order with the source each entry names, so a player lined up with one
+    /// account never queues a song another account has to play. `None` is a track that predates
+    /// sources and belongs to the active account.
+    pub fn connect_upcoming_with_source(
+        &self,
+    ) -> impl Iterator<Item = (Option<&TrackSource>, QueuedTrack)> + '_ {
+        self.upcoming
+            .iter()
+            .filter_map(|entry| Some((entry.track.meta.source.as_ref(), connect_entry(entry)?)))
     }
 
     /// Every track the queue holds, for reading a remote queue without asking the provider
