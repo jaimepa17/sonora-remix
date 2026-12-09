@@ -1,0 +1,21 @@
+Sonora Remix
+============
+
+Sonora Remix is a fork of Sonora, a native music streaming client.
+
+Upstream project:
+  https://github.com/sonorahq/sonora
+
+Sonora and its contributors retain the copyright of the original work.
+Sonora Remix changes are copyright (C) the Sonora Remix contributors.
+
+The Spotify DJ support in this fork was ported from Sonora pull request #2170
+by u0f:
+  https://github.com/sonorahq/sonora/pull/2170
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. See COPYING for the full license text.
+
+Third-party components and their licenses are listed in docs/THIRD-PARTY.md.

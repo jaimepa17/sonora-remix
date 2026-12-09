@@ -41,7 +41,7 @@ $readme = @"
 Sonora Remix
 ============
 
-Fork personal de Sonora con playlists que pueden mezclar canciones de varias fuentes.
+Fork de Sonora que reúne Spotify, YouTube Music y archivos locales en un solo Centro local. Las playlists pueden mezclar canciones de varias fuentes.
 
 - Datos y ajustes: %LOCALAPPDATA%\sonora-remix y %APPDATA%\sonora-remix
 - No comparte biblioteca, sesiones ni ajustes con Sonora.
@@ -61,7 +61,7 @@ foreach ($link in $links) {
     $shortcut.TargetPath = Join-Path $install "sonora-remix.exe"
     $shortcut.WorkingDirectory = $install
     $shortcut.IconLocation = (Join-Path $install "sonora.ico") + ",0"
-    $shortcut.Description = "Sonora Remix - fork personal con playlists mixtas"
+    $shortcut.Description = "Sonora Remix - fork de Sonora con playlists mixtas"
     $shortcut.Save()
 }
 

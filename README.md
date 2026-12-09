@@ -1,270 +1,209 @@
 <div align="center">
 
-<img src="./.github/readme-icon.svg" alt="" width="60" height="60">
+# Sonora Remix
 
-<h1>Sonora</h1>
+**A Sonora fork that treats Spotify, YouTube Music and local files as sources of one library, not as separate profiles.**
 
-<p align="center">
-  <a href="https://sonorahq.org/changelog">Changelog</a>
-  ·
-  <a href="https://sonorahq.org/docs">Docs</a>
-  ·
-  <a href="https://sonorahq.org/docs/roadmap">Roadmap</a>
-  ·
-  <a href="https://sonorahq.org/faq">FAQ</a>
-</p>
+[Why this fork](#why-this-fork) · [What works](#what-works-today) · [Roadmap](#roadmap) · [Android](#a-native-android-app) · [Build](#building) · [License](#license)
 
-[![Build](https://img.shields.io/github/actions/workflow/status/sonorahq/sonora/release.yml?style=flat-square&label=build)](https://github.com/sonorahq/sonora/actions/workflows/release.yml)
-[![License](https://img.shields.io/github/license/sonorahq/sonora?style=flat-square&label=license&cacheSeconds=3600)](./COPYING)
-![Installs](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fsonora-stats.nolight.dev%2Fcount&query=%24.count&label=Installs&color=blue&style=flat-square)
-\
-[![Discord](https://img.shields.io/badge/Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/a8N8Tx23rV)
-[![Matrix](https://img.shields.io/badge/Matrix-000000?style=for-the-badge&logo=matrix&logoColor=white)](https://matrix.to/#/#sonora:nolight.dev)
-[![Support us](https://img.shields.io/badge/Support_us-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/R5A72AGYNZ)
-
-### A native, familiar music streaming client
-
-Stream from your favorite services and play local files — all in one **native** app.
 </div>
 
-<div align="center">
-    <table>
-      <tr>
-        <td colspan="2">
-          <img width="1660" height="1030" alt="Fullscreen lyrics of The Emptiness Machine" src="./.github/screenshots/now-playing.png" />
-        </td>
-      </tr>
-      <tr>
-        <td width="50%">
-          <img width="1660" height="1030" alt="The Eternal Blue album with the queue open" src="./.github/screenshots/album.png" />
-        </td>
-        <td width="50%">
-          <img width="1660" height="1030" alt="The Kinokoteikoku artist page with romanized lyrics" src="./.github/screenshots/artist.png" />
-        </td>
-      </tr>
-    </table>
-</div>
-<div align="center">
-    <sub>
-      Adaptive themes are optional. Everything is (or will be) customizable.
-    </sub>
-</div>
+> [!NOTE]
+> Sonora Remix is an experimental, personal fork of [Sonora](https://github.com/sonorahq/sonora). It is not affiliated with or endorsed by the Sonora project, Spotify or YouTube. It is not a piracy tool and does not bypass subscriptions or DRM.
 
-> [!IMPORTANT]
-> **Sonora is not a piracy tool.**
->
-> Sonora is not a platform for obtaining or sharing copyrighted material. We will not implement any functions that can be used to export decrypted streams, DRM licenses, content keys, or to convert protected streams into media files.
->
-> Sonora is not designed to circumvent subscriptions or other restrictions put in place by music streaming platforms. If the service demands that you have a valid subscription in order to play back their tracks, so will Sonora.
->
-> Features aimed at ripping, downloading, distributing, or gaining access to protected streaming content are out of scope for the project.
+## Why this fork
 
-## Installation
+Sonora is built around profiles. You sign into one provider at a time, and that provider's library, home, search and queue become the app. For many listeners that is exactly the right model. It is not the model we want.
 
-### macOS
+Our music is spread across services. A playlist may start with a song that only exists on YouTube, continue with one from Spotify, and end with a file on disk. Switching profiles to hear the next track breaks the listening experience, and a "Local" profile that only sees local files is not a hub — it is a silo.
 
-Install with [Brew](https://brew.sh/):
+Sonora Remix starts from a different premise:
 
-```sh
-brew install --cask nolight132/tap/sonora
+- **Providers are sources, not destinations.** Spotify, YouTube Music and the music folder feed one library.
+- **Local is the center.** The Local profile becomes the hub where every connected source is visible and playable, without switching accounts.
+- **One Home, one Recent, one Search.** Recommendations, listening history and search results are gathered from every source and badged with where each song plays from.
+- **Playlists can mix sources.** A single playlist can hold songs from any connected account or the music folder; each track plays through the source that owns it.
+- **You choose what the folder scans.** Only the folders and files you add are indexed. Opening the app does not walk the disk.
+
+The goal is not to replace Spotify or YouTube Music. It is to let them coexist in one native desktop player, with the local library as the place where they meet.
+
+## What works today
+
+| Area | Status |
+| --- | --- |
+| Local hub with Home, Songs, Albums, Artists and Playlists | Works across every connected source |
+| Multi-source Home | Quick picks, recently played and shelves from each source |
+| Multi-source Recent | One list, badged with the source of every play |
+| Multi-source Search | Songs from every live source, named and played through that source |
+| Mixed playlists | A playlist can hold tracks from Spotify, YouTube Music and local files |
+| Per-track routing | Each song plays through its own account or the music folder |
+| Source column | Every song list names the source next to the album |
+| Local files | Add folders or individual files; the index is cached and opening the app does not rescan |
+| Spotify DJ | Plays Spotify's DJ with its voice between songs and a button to ask for another section |
+| YouTube Music | Sign-in by cookie, with a warning when a stored session expires |
+| Native desktop UI | GPUI, no Electron or web wrapper |
+
+### Known limitations
+
+- Album, artist and provider-playlist **detail pages** still open through the active profile. Playing them from the Local hub works, but the full source-aware detail navigation is the next milestone.
+- Search currently gathers **songs** from every source. Albums, artists and playlists from providers will follow with the source-aware pages.
+- Provider-specific features that depend on the active account (some device and Connect flows) may still assume that account.
+- The fork is experimental. Breaking changes and rough edges are expected.
+
+## Design principles
+
+1. **Native first.** The desktop app is Rust and GPUI. The future Android app should be native too, not a web wrapper.
+2. **Local-first privacy.** No telemetry, no analytics. Credentials and cookies stay on the device, under the app's own data folders.
+3. **One library.** A song is a song regardless of where it comes from. The source is metadata, not a mode the listener has to switch into.
+4. **Provider-agnostic core.** The `music` and `logic` crates know nothing about GPUI or the desktop. That is what makes another client — including Android — possible without rewriting the provider rules.
+5. **Open source.** GPLv3, like upstream Sonora. Improvements stay available to everyone.
+
+## Architecture
+
+The desktop app is a Cargo workspace:
+
+```
+sonora (binary, GPUI shell, assets, tray, window)
+  views   screens, chrome, shared elements
+  state   entities, async orchestration, playback
+  logic   play order, station rules, lyrics ranking (no GPUI)
+  music   provider traits, models, mixed-playlist feature traits
+  engine  the playback engine
+  sound   decoding, output, equalizer, spectrum
+  spotify youtube apple tidal deezer subsonic jellyfin plex local
+          one crate per provider
+  router, ui, input, i18n, icons, storage, lyrics, scrobble, ...
 ```
 
-Or install the [disk image](https://github.com/sonorahq/sonora/releases/latest), which updates itself.
+Two details matter for the future:
 
-### Linux
+- `music` holds the provider contracts and models, including the source a track plays from. It has no GPUI dependency.
+- `logic` holds the rules both apps share. It was deliberately kept free of UI and desktop assumptions.
 
-#### Arch
+The Android app would reuse those crates through a Rust core, while its UI and platform integration are native Android.
 
-Install from the AUR with your AUR helper of choice:
+## Roadmap
 
-```sh
-yay -S sonora-bin
-```
+### Now
 
-Or:
+- Source-aware detail pages for albums, artists and provider playlists.
+- Album and artist results in multi-source search.
+- Better merging of the same song across sources, without duplicates in Home, Recent and Search.
+- Library management for sources: show, hide, reorder and choose which provider feeds the hub.
 
-```sh
-yay -S sonora
-```
+### Next
 
-#### Flatpak
+- Mixed playlists that stay live: a provider playlist inside a mixed playlist, not only a snapshot.
+- Unified likes and favorites across sources.
+- Optional sync between desktop and Android through [Sonora Sessions](https://github.com/sonorahq/sonora-sessions).
+- More providers in the Local hub: Apple Music, Tidal, Deezer and self-hosted servers.
 
-```sh
-flatpak install --user https://sonorahq.github.io/sonora/sonora.flatpakref
-```
+### Later
 
-#### Snap
+- A native Android app (see below).
+- Android Auto, background playback and offline downloads.
+- Shared playlists and listening sessions across devices.
 
-Install from the [Snap Store](https://snapcraft.io/sonora): 
+## A native Android app
 
-```sh
-sudo snap install sonora
-```
+**There is no Android app yet.** This is a plan, not a release. The goal is a real native app, not a mobile web page or a remote control for the desktop.
 
-#### AppImage
+### Why native
 
-Download from the [latest release](https://github.com/sonorahq/sonora/releases/latest), make it executable and run
-it:
+- GPUI is a desktop UI framework. It does not target Android, and a web wrapper would lose background playback, media notifications, Android Auto, battery efficiency and the platform's file access.
+- Android needs its own lifecycle, media session, storage permission model and playback service.
+- The provider logic, however, is reusable. That is the point of keeping `music` and `logic` free of GPUI.
 
-```sh
-chmod +x sonora-*.AppImage
-./sonora-*.AppImage
-```
+### Planned shape
 
-#### Other distributions
+- **UI:** Kotlin and Jetpack Compose, Material 3, with the same information architecture as the desktop app: Local hub, Home, Search, Recent, Library, mixed playlists.
+- **Core:** the Rust `music`, `logic` and provider crates, exposed to Kotlin through JNI or UniFFI. One implementation of the provider rules, not a second one in Kotlin.
+- **Playback:** Android Media3/ExoPlayer, a foreground media service, media notifications and Android Auto.
+- **Local files:** the Storage Access Framework for user-picked folders, plus an on-device index. The same rule as desktop: only what the listener adds is scanned.
+- **Credentials:** Android Keystore for secrets, with Spotify OAuth and the provider sign-in flows adapted to mobile.
+- **Sync:** optional Sonora Sessions support, so the phone and desktop can share listening sessions and, later, playlists.
+- **DRM:** provider-protected playback needs an Android-compatible path. The desktop Widevine host is not portable as it stands.
 
-Some distributions package Sonora themselves. [Repology](https://repology.org/project/sonora/versions) lists them.
+### Milestones
 
-[![Packaging status](https://repology.org/badge/vertical-allrepos/sonora.svg)](https://repology.org/project/sonora/versions)
+1. **Core on Android.** Build the Rust crates for Android, expose a small JNI/UniFFI surface, and prove sign-in, library and playback metadata work.
+2. **First native UI.** Local hub, Home, Search, Recent and a playable queue.
+3. **Platform playback.** Background service, notifications, Bluetooth/headset controls and Android Auto.
+4. **Mixed playlists and sync.** The full Sonora Remix model on the phone, with optional Sessions sync.
 
-### Nix
+There is no ETA. The desktop fork comes first; the Android app is the next major chapter, and it will be developed in the open when it starts.
 
-Pick a channel with the input's ref and install `inputs.sonora.packages.${system}.default`:
-
-```nix
-inputs.sonora.url = "github:sonorahq/sonora/stable";   # the latest release
-inputs.sonora.url = "github:sonorahq/sonora/nightly";  # the nightly
-inputs.sonora.url = "github:sonorahq/sonora";          # main
-```
-
-Every channel is built for x86_64-linux and aarch64-linux and pushed to a binary cache, and `stable` only moves to a
-release once its build is there. Trust the cache and Nix downloads Sonora instead of compiling it:
-
-```nix
-nix.settings = {
-  extra-substituters = [ "https://sonora.cachix.org" ];
-  extra-trusted-public-keys = [ "sonora.cachix.org-1:qbPeDsvZPbwUWHpQS5Oe0bjz5oHAVscHem+MCzwrc9Q=" ];
-};
-```
-
-Building from source on macOS needs Xcode added to the Nix store, because the shaders compile with Apple's Metal compiler.
-
-Configuration with NixOS or Home Manager is provided by the module under `programs.sonora`.
-
-```nix
-{ inputs, ... }: {
-  imports = [ inputs.sonora.nixosModules.default ]; # NixOS
-  # imports = [ inputs.sonora.homeModules.default ]; # Home Manager
-  programs.sonora = {
-    enable = true;
-    settings = {
-      provider = "youtube";
-      gapless = true;
-      appearance.theme = "dark";
-    };
-  };
-}
-```
+## Building
 
 ### Windows
 
-#### WinGet
+Requirements:
 
-Install with [WinGet](https://github.com/microsoft/winget-cli), which comes with Windows 10 and 11:
+- Rust stable (see `rust-toolchain.toml`).
+- A MinGW GCC with `libgcc` for the GNU target. The helper script looks for WinLibs under WinGet; LLVM-MinGW alone is not enough.
 
 ```powershell
-winget install SonoraHQ.Sonora
+# Debug build and install into %LOCALAPPDATA%\Programs\Sonora Remix
+.\scripts\install-remix.ps1
+
+# Release build and install
+.\scripts\install-remix.ps1 -Release
 ```
 
-#### Installer
+Or build directly:
 
-Download and run the [installer](https://github.com/sonorahq/sonora/releases/latest/download/Sonora-Setup.exe),
-or the [ARM installer](https://github.com/sonorahq/sonora/releases/latest/download/Sonora-Setup-arm64.exe)
-on Windows on ARM.
+```powershell
+$env:CC = "x86_64-w64-mingw32-gcc"
+$env:CXX = "x86_64-w64-mingw32-g++"
+cargo build -p sonora --release
+```
 
-#### Portable
+The portable release is `target\release\sonora-remix.exe` plus the MinGW runtime DLLs (`libgcc_s_seh-1.dll`, `libstdc++-6.dll`, `libwinpthread-1.dll`). The installer script copies them for you.
 
-Download the latest `windows-msvc.exe` for your architecture from [Releases](https://github.com/sonorahq/sonora/releases/latest).
+### macOS and Linux
 
-### Nightly
+The fork builds like upstream Sonora; see the [upstream documentation](https://sonorahq.org/docs) for the platform dependencies. No packaged Remix releases are provided for those platforms yet.
 
-[Nightly builds](https://github.com/sonorahq/sonora/releases/tag/nightly-build) are available.
+### Checks
 
 ```sh
-brew install --cask nolight132/tap/sonora-nightly
-yay -S sonora-nightly-bin
-nix run github:sonorahq/sonora/nightly
+cargo test --workspace
+cargo clippy --workspace --all-targets
 ```
 
-## Community
+## Privacy and data
 
-Feel free to join our [Discord](https://discord.gg/a8N8Tx23rV) server and [Matrix](https://matrix.to/#/#sonora:nolight.dev) space.
-Discord is the primary one, but we do have a Matrix bridge.
+- No telemetry or analytics are sent anywhere. The fork disables the upstream install-count ping, so no usage data leaves the app.
+- Provider credentials, cookies, caches and settings live under the app's own folders:
+  - Windows: `%LOCALAPPDATA%\sonora-remix` and `%APPDATA%\sonora-remix`
+  - macOS/Linux: the usual `sonora-remix` data, cache and config folders
+- The repository contains no accounts, cookies, logs, listening history or local paths. Do not commit those files.
+- Logs can contain track and artist names. Review them before sharing.
 
-## Translations
+## Project status
 
-<!-- i18n:start -->
-
-| Language | Translated | Coverage |
-| --- | --- | --- |
-| English (`en-US`) | 1595/1595 | 100% |
-| Deutsch (`de`) | 1437/1595 | 90% |
-| Español (`es`) | 1479/1595 | 93% |
-| Català (`ca`) | 1448/1595 | 91% |
-| Français (`fr`) | 1415/1595 | 89% |
-| Italiano (`it`) | 1415/1595 | 89% |
-| Bahasa Indonesia (`id`) | 1469/1595 | 92% |
-| 日本語 (`ja`) | 1415/1595 | 89% |
-| 한국어 (`ko`) | 1578/1595 | 99% |
-| Русский (`ru`) | 1438/1595 | 90% |
-| Українська (`uk`) | 1434/1595 | 90% |
-| Polski (`pl`) | 1415/1595 | 89% |
-| Čeština (`cs`) | 1516/1595 | 95% |
-| Português (Brasil) (`pt-BR`) | 1415/1595 | 89% |
-| Português (Portugal) (`pt-PT`) | 1415/1595 | 89% |
-| 简体中文 (`zh-CN`) | 1415/1595 | 89% |
-| Türkçe (`tr`) | 1415/1595 | 89% |
-| Shqip (`sq`) | 1415/1595 | 89% |
-| Tiếng Việt (`vi`) | 1415/1595 | 89% |
-| فارسی (`fa`) | 1512/1595 | 95% |
-
-<!-- i18n:end -->
-
-## Star History
-
-<a href="https://www.star-history.com/?repos=sonorahq%2Fsonora&type=date&logscale=&legend=top-left">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=sonorahq/sonora&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=sonorahq/sonora&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=sonorahq/sonora&type=date&legend=top-left" />
- </picture>
-</a>
+Sonora Remix is an experimental personal fork, based on Sonora v0.53.0. It is maintained on a best-effort basis. There is no official support, no update channel from upstream, and the data folders are deliberately separate from Sonora's. Issues and pull requests are welcome, especially around source-aware navigation, mixed playback and the Android core.
 
 ## Credits
 
-Sonora is built with the help of some incredible open-source projects, including:
-
-- [Zed](https://github.com/zed-industries/zed) — a wonderful editor (~~ab~~)used by all core team members. Conveniently provides `gpui` — their native Rust rendering stack.
-- [yt-dlp](https://github.com/yt-dlp/yt-dlp) — certain YouTube ideas implemented in [ytmusic-rs](https://github.com/sonorahq/ytmusic-rs) :)
-
-## Code signing policy
-
-Free code signing provided by [SignPath.io](https://signpath.io), certificate by
-[SignPath Foundation](https://signpath.org).
-
-The Windows executable and installer are built by GitHub Actions from this repository and signed
-through SignPath. The macOS app and disk image are built the same way, signed with Sonora's
-Developer ID certificate and notarized by Apple.
-
-- Reviewers: members of sonorahq
-- Approvers: [@nolight132](https://github.com/nolight132)
-
-What Sonora sends over the network, and to whom, is described in the
-[privacy policy](docs/PRIVACY.md).
+- [Sonora](https://github.com/sonorahq/sonora) and its contributors, for the original app, the provider crates and the design system.
+- [u0f](https://github.com/u0f) for the Spotify DJ implementation, ported from [sonorahq/sonora#2170](https://github.com/sonorahq/sonora/pull/2170).
+- Every third-party library listed in [`docs/THIRD-PARTY.md`](docs/THIRD-PARTY.md).
 
 ## License
 
-Copyright (C) 2026 Sonora Contributors.
+Sonora Remix is free software under the GNU General Public License, version 3 or later. See [`COPYING`](COPYING). The original Sonora copyright and license notices are preserved. If you distribute a build, you must also make the corresponding source available under the same license.
 
-Sonora is free software, released under the [GNU General Public License version
-3 or later](COPYING).
+Sonora Remix is an unofficial client and is not affiliated with, endorsed by or sponsored by Spotify AB, Google or the Sonora project.
 
-Sonora is an unofficial client.
+---
 
-The binary also embeds the [Inter](https://github.com/rsms/inter) typeface (SIL
-Open Font License 1.1) and four interchangeable icon sets:
-[Lucide](https://lucide.dev) (ISC), [Iconoir](https://iconoir.com) (MIT),
-[Remix Icon](https://remixicon.com) 4.8.0 (Apache 2.0) and the
-[Solar](https://www.figma.com/community/file/1166831539721848736) Linear set
-(CC BY 4.0, by 480 Design). Each pack keeps its licence beside its files in
-`assets/icons`. [`docs/THIRD-PARTY.md`](docs/THIRD-PARTY.md) lists every bundled dependency.
+## En español
+
+**Sonora Remix** es un fork experimental de Sonora para un caso de uso concreto: **tratar Spotify, YouTube Music y los archivos locales como fuentes de una sola biblioteca**, en lugar de perfiles separados.
+
+La idea es sencilla: tu música no debería obligarte a cambiar de perfil. El perfil **Centro local** reúne todas las fuentes; Inicio, Recientes y Buscar mezclan sus resultados y cada canción se reproduce desde el proveedor al que pertenece. Las playlists pueden combinar canciones de cualquier fuente. Los archivos locales solo se indexan de las carpetas o archivos que tú agregas, y abrir la app no recorre el disco.
+
+**Estado:** funciona en escritorio (Windows, macOS y Linux). Todavía no hay app para Android; este repositorio deja preparada la lógica (`music`, `logic`) para reutilizarla en una app nativa de Android en Kotlin/Compose, con el núcleo en Rust, reproducción con Media3, archivos locales con SAF y sincronización opcional con Sonora Sessions. Es un plan a futuro, no una versión disponible.
+
+**Licencia:** GPLv3. Sonora Remix no está afiliado a Spotify, Google ni al proyecto Sonora original.

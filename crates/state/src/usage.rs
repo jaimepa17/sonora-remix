@@ -113,7 +113,7 @@ impl Usage {
     }
 
     pub fn asking(&self) -> bool {
-        self.loaded && !self.settled && !self.logged_in
+        brand::USAGE && self.loaded && !self.settled && !self.logged_in
     }
 
     pub fn consented(&self) -> bool {
