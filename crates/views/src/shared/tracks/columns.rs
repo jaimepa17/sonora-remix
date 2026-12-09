@@ -179,7 +179,7 @@ const RANDOM: ColumnSpec<TrackField> = ColumnSpec {
 };
 
 pub(crate) const LIBRARY_COLUMNS: &[ColumnSpec<TrackField>] = &[
-    INDEX, COVER, TITLE, ARTISTS, ALBUM, GENRE, ADDED_AT, DURATION,
+    INDEX, COVER, TITLE, ARTISTS, ALBUM, SOURCE, GENRE, ADDED_AT, DURATION,
 ];
 
 /// The Local hub's songs, which alone mix accounts and so name the one each row plays from.
@@ -189,7 +189,7 @@ pub(crate) const HUB_COLUMNS: &[ColumnSpec<TrackField>] = &[
 
 /// The songs of the library page, which alone can date the favorites apart from the catalog.
 pub(crate) const SONGS_COLUMNS: &[ColumnSpec<TrackField>] = &[
-    INDEX, COVER, TITLE, ARTISTS, ALBUM, GENRE, ADDED_AT, LIKED_AT, DURATION, RANDOM,
+    INDEX, COVER, TITLE, ARTISTS, ALBUM, SOURCE, GENRE, ADDED_AT, LIKED_AT, DURATION, RANDOM,
 ];
 
 pub(crate) const PLAYLIST_COLUMNS_SHARED: &[ColumnSpec<TrackField>] = &[
@@ -198,13 +198,14 @@ pub(crate) const PLAYLIST_COLUMNS_SHARED: &[ColumnSpec<TrackField>] = &[
     TITLE,
     ARTISTS,
     ALBUM,
+    SOURCE,
     GENRE,
     CREDITED_AT,
     DURATION,
 ];
 
 pub(crate) const PLAYLIST_COLUMNS_BLEND: &[ColumnSpec<TrackField>] = &[
-    INDEX, COVER, TITLE, ARTISTS, ALBUM, GENRE, ADDED_BY, DURATION,
+    INDEX, COVER, TITLE, ARTISTS, ALBUM, SOURCE, GENRE, ADDED_BY, DURATION,
 ];
 
 /// Internet radio stations, which have a name and a logo and none of a song's other columns.

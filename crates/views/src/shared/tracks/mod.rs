@@ -984,7 +984,6 @@ impl TableSource for TrackSource {
         let any = match field {
             TrackField::Artists => tracks.iter().any(|track| !track.artists.is_empty()),
             TrackField::Album => tracks.iter().any(|track| !track.album.is_empty()),
-            TrackField::Source => tracks.iter().any(|track| track.meta.source.is_some()),
             TrackField::Genre => tracks.iter().any(|track| !track.genres.is_empty()),
             TrackField::AddedAt => tracks
                 .iter()
@@ -1185,30 +1184,44 @@ impl TableSource for TrackSource {
             TrackField::Title => self.title_cell(&cell, track, title, detail, cx),
             TrackField::Artists => self.artist_cell(&cell, track, detail),
             TrackField::Album => self.album_cell(&cell, track, detail, cx),
-            TrackField::Source => match track.meta.source.clone() {
-                Some(source) => {
-                    let (mark, name) = match &source {
-                        MusicSource::Local => (crate::shared::blend::LOCAL_MARK, t!("song-local")),
-                        MusicSource::Provider(slug) => (
-                            crate::shared::marks::ProviderMark::of(slug).logo(),
-                            match Sonora::global(cx).session.read(cx).name_for_slug(slug) {
-                                Some(name) => SharedString::from(name),
-                                None => SharedString::from(music::credentials::kind(slug)),
-                            },
-                        ),
-                    };
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .min_w_0()
-                        .text_color(detail)
-                        .child(Badge::icon(mark))
-                        .child(ClippedText::new(("source", cell.row), name))
-                        .into_any_element()
-                }
-                None => cell.frame().into_any_element(),
-            },
+            TrackField::Source => {
+                // A row from the active provider may predate sources, so it plays from that
+                // account; a file plays from the music folder.
+                let source = track
+                    .meta
+                    .source
+                    .clone()
+                    .or_else(|| match track.id.as_ref() {
+                        Some(id) if id.is_local() => Some(MusicSource::Local),
+                        _ => Sonora::global(cx)
+                            .session
+                            .read(cx)
+                            .provider_slug()
+                            .map(MusicSource::provider),
+                    });
+                let Some(source) = source else {
+                    return cell.frame().into_any_element();
+                };
+                let (mark, name) = match &source {
+                    MusicSource::Local => (crate::shared::blend::LOCAL_MARK, t!("song-local")),
+                    MusicSource::Provider(slug) => (
+                        crate::shared::marks::ProviderMark::of(slug).logo(),
+                        match Sonora::global(cx).session.read(cx).name_for_slug(slug) {
+                            Some(name) => SharedString::from(name),
+                            None => SharedString::from(music::credentials::kind(slug)),
+                        },
+                    ),
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .min_w_0()
+                    .text_color(detail)
+                    .child(Badge::icon(mark))
+                    .child(ClippedText::new(("source", cell.row), name))
+                    .into_any_element()
+            }
             TrackField::Genre => TextCell::new(&cell, track.genres.join(", "))
                 .text_color(detail)
                 .into_any_element(),
