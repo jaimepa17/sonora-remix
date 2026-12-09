@@ -3909,6 +3909,19 @@ impl Playback {
         self.retune(false, cx);
     }
 
+    /// Whether the track loaded now belongs to the active streaming account, so its device
+    /// network may be told about it. A mixed playlist's foreign track is not that account's, and
+    /// reporting it would name one service's song to another.
+    pub(crate) fn reports_to_connect(&self) -> bool {
+        match &self.source {
+            Some(TrackSource::Provider(slug)) => self
+                .active_source
+                .as_ref()
+                .is_some_and(|active| active.provider_slug() == Some(slug)),
+            Some(TrackSource::Local) | None => false,
+        }
+    }
+
     /// Whether the current track plays through the local engine.
     pub(crate) fn local_active(&self) -> bool {
         self.track

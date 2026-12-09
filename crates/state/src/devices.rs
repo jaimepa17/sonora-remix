@@ -1774,6 +1774,13 @@ impl Devices {
         let Some(link) = self.link.clone() else {
             return;
         };
+        if !self.playback.read(cx).reports_to_connect() {
+            if self.sent.take().is_some() {
+                link.send(Request::Publish(None));
+                cx.notify();
+            }
+            return;
+        }
         let Some(now) = self.now_playing(cx) else {
             if self.sent.take().is_some() {
                 link.send(Request::Publish(None));
