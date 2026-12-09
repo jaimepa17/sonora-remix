@@ -323,7 +323,9 @@ impl LocalClient {
         self.listed(ids)
             .into_iter()
             .map(|mut track| {
-                track.source = Some(TrackSource::Local);
+                track
+                    .meta
+                    .edit(|meta| meta.source = Some(TrackSource::Local));
                 track
             })
             .collect()
@@ -1258,7 +1260,7 @@ impl MixedPlaylists for LocalClient {
             .iter()
             .filter_map(|track| {
                 Some((
-                    track.source.as_ref()?.text().to_owned(),
+                    track.meta.source.as_ref()?.text().to_owned(),
                     track.id.as_ref()?.to_string(),
                 ))
             })
@@ -1610,9 +1612,13 @@ mod tests {
         let id = client.create_mixed_playlist("Road trip").await.unwrap();
 
         let mut local = test_track("local:/a.mp3", "A file", "Artist", "Album");
-        local.source = Some(TrackSource::Local);
+        local
+            .meta
+            .edit(|meta| meta.source = Some(TrackSource::Local));
         let mut remote = test_track("provider-1", "A stream", "Artist", "Album");
-        remote.source = Some(TrackSource::provider("spotify"));
+        remote
+            .meta
+            .edit(|meta| meta.source = Some(TrackSource::provider("spotify")));
         client
             .add_mixed_tracks(&id, &[local, remote])
             .await
@@ -1622,9 +1628,9 @@ mod tests {
         assert!(detail.playlist.mixed);
         assert_eq!(detail.playlist.name, "Road trip");
         assert_eq!(detail.playlist.track_count, 2);
-        assert_eq!(detail.tracks[0].source, Some(TrackSource::Local));
+        assert_eq!(detail.tracks[0].meta.source, Some(TrackSource::Local));
         assert_eq!(
-            detail.tracks[1].source,
+            detail.tracks[1].meta.source,
             Some(TrackSource::provider("spotify"))
         );
         let listed = client.playlists().await.unwrap();

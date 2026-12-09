@@ -204,11 +204,6 @@ pub struct ScanReport {
 #[serde(default)]
 pub struct Track {
     pub id: Option<TrackId>,
-    /// The account or music folder this track's audio comes from, once the app has taken it
-    /// from a known shelf. `None` keeps the old reading: the active account for a provider id,
-    /// the music folder for a file.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<TrackSource>,
     /// The full title, as every player, scrobbler and lyrics search should name the track.
     pub name: String,
     /// How many bytes at the end of `name` are a subtitle the provider keeps apart from the
@@ -245,6 +240,11 @@ pub struct Track {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TrackMeta {
+    /// The account or music folder this track's audio comes from, once a mixed playlist or
+    /// another collection spanning sources keeps it. `None` keeps the old reading: the active
+    /// account for a provider id, the music folder for a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TrackSource>,
     pub added_by: Option<Arc<Contributor>>,
     pub playcount: Option<u64>,
     pub isrc: Option<String>,
@@ -264,6 +264,7 @@ pub struct TrackMeta {
 
 /// What a track with no [`TrackMeta`] reads as.
 static NO_META: TrackMeta = TrackMeta {
+    source: None,
     added_by: None,
     playcount: None,
     isrc: None,
@@ -1335,6 +1336,7 @@ mod tests {
             disc_number: 2,
             genres: vec!["Synth-pop".to_owned(), "New wave".to_owned()],
             meta: TrackMeta {
+                source: None,
                 added_by: Some(Arc::new(Contributor {
                     id: "sleeper".to_owned(),
                     name: "Sleeper".to_owned(),

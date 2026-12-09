@@ -783,7 +783,7 @@ impl TrackSource {
                 ..HighlightStyle::default()
             },
         };
-        let status = match &track.source {
+        let status = match &track.meta.source {
             Some(source) => Some(SourceBadge::new(cell.row, source.clone()).into_any_element()),
             None if self.marks_local(cx) && track.id.as_ref().is_some_and(TrackId::is_local) => {
                 Some(LocalBadge::new(cell.row).into_any_element())

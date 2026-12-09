@@ -231,7 +231,7 @@ impl<O> Removed<O> {
 fn stub(track: &Track) -> Option<Stub> {
     Some(Stub {
         id: track.id.clone()?,
-        source: track.source.clone(),
+        source: track.meta.source.clone(),
         name: track.name.clone(),
         artists: track.artists.clone(),
         credited: track.artist_refs.clone(),
@@ -252,7 +252,6 @@ fn stub(track: &Track) -> Option<Stub> {
 fn hydrate(stub: Stub) -> Track {
     Track {
         id: Some(stub.id),
-        source: stub.source,
         name: stub.name,
         playable: true,
         artists: stub.artists,
@@ -266,6 +265,7 @@ fn hydrate(stub: Stub) -> Track {
         explicit: stub.explicit,
         meta: TrackMeta {
             ai: stub.ai,
+            source: stub.source,
             ..TrackMeta::default()
         }
         .into(),

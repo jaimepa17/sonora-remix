@@ -449,6 +449,7 @@ impl Store {
                     .as_ref()
                     .context("a mixed playlist needs a track with an id")?;
                 let source = track
+                    .meta
                     .source
                     .as_ref()
                     .context("a mixed playlist needs a track with a source")?;
@@ -709,7 +710,9 @@ fn restore_mixed_track(source: &str, track_id: &str, stored: &str) -> Option<Tra
         }
     };
     track.id = Some(TrackId::from(track_id));
-    track.source = Some(TrackSource::read(source));
+    track
+        .meta
+        .edit(|meta| meta.source = Some(TrackSource::read(source)));
     Some(track)
 }
 

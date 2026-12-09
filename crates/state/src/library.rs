@@ -3030,12 +3030,13 @@ impl Library {
         tracks
             .into_iter()
             .map(|mut track| {
-                if track.source.is_none() {
-                    track.source = match track.id.as_ref() {
+                if track.meta.source.is_none() {
+                    let source = match track.id.as_ref() {
                         Some(id) if id.plays_locally() => Some(TrackSource::Local),
                         Some(_) => streaming.clone(),
                         None => None,
                     };
+                    track.meta.edit(|meta| meta.source = source);
                 }
                 track
             })
