@@ -400,7 +400,7 @@ impl Search {
         })
         .detach();
 
-        let search = Self {
+        Self {
             query: String::new(),
             served: None,
             matching: String::new(),
@@ -419,8 +419,7 @@ impl Search {
             task: None,
             faces: None,
             live_sources: 0,
-        };
-        search
+        }
     }
 
     /// Delivers early provider results to the full search page's columns.

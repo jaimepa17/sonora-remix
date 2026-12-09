@@ -457,7 +457,7 @@ fn source_playlist_card(
     let played = hub;
     let provider = SharedString::from(provider.to_owned());
 
-    Card::new(id, SharedString::from(name.clone()))
+    Card::new(id, SharedString::from(name))
         .aria_description(provider.clone())
         .cover(cover)
         .weight(FontWeight::SEMIBOLD)

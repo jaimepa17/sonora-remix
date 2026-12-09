@@ -223,9 +223,9 @@ impl Hub {
         };
         let playback = self.playback.clone();
         let io = self.io.clone();
-        let name = playlist.name.clone();
-        let id = playlist.id.clone();
-        let requested = source.clone();
+        let name = playlist.name;
+        let id = playlist.id;
+        let requested = source;
         self.playing = Some(cx.spawn(async move |this, cx| {
             let fetch_id = id.clone();
             let listed =
