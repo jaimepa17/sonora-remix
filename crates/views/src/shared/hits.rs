@@ -69,7 +69,9 @@ impl HitCard for Hit {
     fn card(&self, place: usize, compact: bool, current: bool, cx: &App) -> Card {
         let theme = cx.theme();
         let local = self.marks_local(cx);
-        let meta = subtitle(self, place, compact, theme);
+        let source = self.source();
+        let label = source.as_ref().map(|source| source_name(source, cx));
+        let meta = subtitle(self, place, compact, theme, label);
         let card = match self {
             Hit::Song(track) => Card::new(("song", place), track.name.clone())
                 .cover(track.cover.as_deref().map(str::to_owned))
@@ -107,7 +109,7 @@ impl HitCard for Hit {
 
         let card = cards::marked_local(card, local);
         // A search gathering several sources badges every song with the one it plays from.
-        let card = match self.source() {
+        let card = match source {
             Some(source)
                 if source.provider_slug().is_some()
                     || Sonora::global(cx).session.read(cx).local_only() =>
@@ -249,8 +251,29 @@ impl KindName for Kind {
     }
 }
 
-/// The line under a hit's name, where every artist, owner and album links to its page.
-fn subtitle(hit: &Hit, place: usize, compact: bool, theme: &Theme) -> AnyElement {
+/// The name a source shows under: the music folder, or the account's provider by name.
+fn source_name(source: &TrackSource, cx: &App) -> SharedString {
+    match source {
+        TrackSource::Local => t!("song-local"),
+        TrackSource::Provider(slug) => {
+            let name = Sonora::global(cx).session.read(cx).name_for_slug(slug);
+            match name {
+                Some(name) => SharedString::from(name),
+                None => SharedString::from(music::credentials::kind(slug)),
+            }
+        }
+    }
+}
+
+/// The line under a hit's name, where every artist, owner and album links to its page. A song a
+/// multi-source search found names the source it plays from after the album.
+fn subtitle(
+    hit: &Hit,
+    place: usize,
+    compact: bool,
+    theme: &Theme,
+    source: Option<SharedString>,
+) -> AnyElement {
     if let (Hit::Album(album), false) = (hit, compact) {
         return cards::released(
             format!("album-artist-{place}"),
@@ -289,11 +312,6 @@ fn subtitle(hit: &Hit, place: usize, compact: bool, theme: &Theme) -> AnyElement
     };
 
     let links = InlineLinks::artists(id, artists, fallback, muted).truncate();
-    // A search that gathers several sources names the one a song plays from after the album.
-    let source = hit.source().map(|source| match source {
-        TrackSource::Local => t!("song-local"),
-        TrackSource::Provider(slug) => SharedString::from(music::credentials::kind(&slug)),
-    });
     if !compact {
         return div()
             .flex()
