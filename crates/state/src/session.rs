@@ -966,6 +966,7 @@ impl Session {
                 continue;
             }
             let provider = provider.clone();
+            let name = provider.name();
             let io = self.io.clone();
             self.restoring.insert(
                 slug,
@@ -989,6 +990,14 @@ impl Session {
                             }
                             Ok(None) => {
                                 log::debug!("session: {slug} has nothing stored to keep live");
+                                // A stored account that no longer signs in keeps its place in
+                                // the settings, so say so instead of dropping it silently.
+                                let toast =
+                                    Toast::new(Outcome::Warning, "toast-session-invalidated")
+                                        .name(name)
+                                        .open("toast-sign-in", Target::ProviderSettings)
+                                        .lasting();
+                                Toasts::post(toast, cx);
                             }
                             Err(error) => {
                                 log::warn!("session: cannot keep {slug} live: {error:#}");

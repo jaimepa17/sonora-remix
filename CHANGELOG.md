@@ -16,6 +16,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The library rows for songs, albums, artists and playlists open the Local hub's section for every connected source instead of the music folder alone.
 - The Local hub's songs table names the source each row plays from in a column of its own.
 - A source whose library fails to load shows the reason and a way to manage its accounts.
+- A stored account whose session expired says so when it fails to come back, with a way to sign in again.
+- The cookie sign-in guide asks to close the incognito window afterwards, since another open window on the same Google session invalidates Sonora's.
 
 ### Changed
 
