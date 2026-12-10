@@ -51,10 +51,10 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 21
@@ -157,7 +157,7 @@ jobs:
 
       - name: Upload APK workflow artifact
         if: github.event_name != 'workflow_call'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: sonora-remix-android-${{ steps.version.outputs.name }}
           path: |
@@ -166,7 +166,7 @@ jobs:
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/android-v') && (github.event_name != 'workflow_call' || inputs.publish == true)
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           name: Sonora Remix Android ${{ steps.version.outputs.name }}
           generate_release_notes: true
