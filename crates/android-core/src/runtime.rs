@@ -17,10 +17,10 @@ use music::equalizer::{Curve, Edit, EqualizerWriter};
 use music::features::{Dj, MixedPlaylists};
 use music::vault::Vault;
 use music::{
-    Analyzer, ArtistRef, Ask, Features, Found, LyricsProvider, LyricsQuery, Meter, MusicApi,
-    MusicProvider, PlaybackConfig, PlaybackEvent, PlaybackFactory, Player, ProviderSession,
-    Quality, ScanDepth, SignIn, SignInPrompt, Track, TrackId, TrackKey, TrackSource, Transcode,
-    Tuning,
+    Analyzer, ArtistRef, Ask, CoverSize, Features, Found, LyricsProvider, LyricsQuery, Meter,
+    MusicApi, MusicProvider, PlaybackConfig, PlaybackEvent, PlaybackFactory, Player,
+    ProviderSession, Quality, ScanDepth, SignIn, SignInPrompt, Track, TrackId, TrackKey,
+    TrackSource, Transcode, Tuning,
 };
 use rusqlite::params;
 use spotify::SpotifyProvider;
@@ -125,6 +125,9 @@ enum PlayerCmd {
         bands_db: Vec<f32>,
     },
     DjNextSection,
+    RefreshProvider {
+        source: SourceKind,
+    },
 }
 
 enum EngineEvent {
@@ -152,7 +155,7 @@ struct PlaybackActor {
     active_source: Option<SourceKind>,
     active_generation: u64,
     next_generation: u64,
-    engines: HashMap<SourceKind, (u64, Box<dyn Player>)>,
+    engines: HashMap<SourceKind, (u64, bool, Box<dyn Player>)>,
     eq_writer: EqualizerWriter,
     meter: Meter,
     analyzer: Analyzer,
@@ -168,6 +171,7 @@ struct PlaybackActor {
     preloaded_id: Option<TrackId>,
     can_dj_next: bool,
     last_recorded: Option<(SourceKind, TrackId)>,
+    current_cover: Option<String>,
 }
 
 /// Primary UniFFI entry point orchestrating Sonora's multi-source music library and audio engine.
@@ -367,6 +371,12 @@ impl SonoraCore {
 
             guard.statuses()
         });
+        let _ = self.player_tx.send(PlayerCmd::RefreshProvider {
+            source: SourceKind::Spotify,
+        });
+        let _ = self.player_tx.send(PlayerCmd::RefreshProvider {
+            source: SourceKind::YouTube,
+        });
         self.listener.on_providers_changed(statuses.clone());
         Ok(statuses)
     }
@@ -430,6 +440,11 @@ impl SonoraCore {
                 }
             };
             self.listener.on_providers_changed(guard.statuses());
+            if status.is_ok() {
+                let _ = self.player_tx.send(PlayerCmd::RefreshProvider {
+                    source: SourceKind::Spotify,
+                });
+            }
             status
         })
     }
@@ -494,6 +509,11 @@ impl SonoraCore {
                 }
             };
             self.listener.on_providers_changed(guard.statuses());
+            if status.is_ok() {
+                let _ = self.player_tx.send(PlayerCmd::RefreshProvider {
+                    source: SourceKind::YouTube,
+                });
+            }
             status
         })
     }
@@ -527,6 +547,7 @@ impl SonoraCore {
             }
             self.listener.on_providers_changed(guard.statuses());
         });
+        let _ = self.player_tx.send(PlayerCmd::RefreshProvider { source });
     }
 
     /// Marks the Android WebView BotGuard PO token minter as warm or cold.
@@ -1367,6 +1388,7 @@ impl PlaybackActor {
             preloaded_id: None,
             can_dj_next: false,
             last_recorded: None,
+            current_cover: None,
         }
     }
 
@@ -1393,6 +1415,7 @@ impl PlaybackActor {
                 start_index,
                 origin,
             } => {
+                let (tracks, start_index) = self.interleave_dj_lead_ins(tracks, start_index).await;
                 if let Some(track) = self.order.start(tracks, start_index, origin) {
                     self.load_track(&track, Duration::ZERO, false).await;
                 }
@@ -1425,7 +1448,7 @@ impl PlaybackActor {
                     }
                 } else if self.order.current().is_some() && index == past_len {
                     if let Some(source) = self.active_source
-                        && let Some((_, engine)) = self.engines.get(&source)
+                        && let Some((_, _, engine)) = self.engines.get(&source)
                     {
                         engine.seek(Duration::ZERO);
                         engine.play();
@@ -1460,7 +1483,7 @@ impl PlaybackActor {
             PlayerCmd::Play => {
                 self.play_when_ready = true;
                 if let Some(source) = self.active_source
-                    && let Some((_, engine)) = self.engines.get(&source)
+                    && let Some((_, _, engine)) = self.engines.get(&source)
                 {
                     engine.play();
                     if self.order.current().is_some() && self.status == PlaybackStatus::Paused {
@@ -1474,7 +1497,7 @@ impl PlaybackActor {
             PlayerCmd::Pause => {
                 self.play_when_ready = false;
                 if let Some(source) = self.active_source
-                    && let Some((_, engine)) = self.engines.get(&source)
+                    && let Some((_, _, engine)) = self.engines.get(&source)
                 {
                     engine.pause();
                     if self.status == PlaybackStatus::Playing
@@ -1495,7 +1518,7 @@ impl PlaybackActor {
             PlayerCmd::Stop => {
                 self.play_when_ready = false;
                 if let Some(source) = self.active_source
-                    && let Some((_, engine)) = self.engines.get(&source)
+                    && let Some((_, _, engine)) = self.engines.get(&source)
                 {
                     engine.stop();
                 }
@@ -1509,7 +1532,7 @@ impl PlaybackActor {
             PlayerCmd::Previous => {
                 if (self.position >= Duration::from_secs(3) || !self.order.has_previous())
                     && let Some(source) = self.active_source
-                    && let Some((_, engine)) = self.engines.get(&source)
+                    && let Some((_, _, engine)) = self.engines.get(&source)
                 {
                     engine.seek(Duration::ZERO);
                     self.position = Duration::ZERO;
@@ -1523,7 +1546,7 @@ impl PlaybackActor {
             PlayerCmd::SeekTo { position } => {
                 self.position = position;
                 if let Some(source) = self.active_source
-                    && let Some((_, engine)) = self.engines.get(&source)
+                    && let Some((_, _, engine)) = self.engines.get(&source)
                 {
                     engine.seek(position);
                 }
@@ -1537,11 +1560,14 @@ impl PlaybackActor {
             }
             PlayerCmd::SetRepeat { mode } => {
                 self.repeat = mode;
+                self.preloaded_id = None;
                 if let Some(source) = self.active_source
-                    && let Some((_, engine)) = self.engines.get(&source)
+                    && let Some((_, _, engine)) = self.engines.get(&source)
                 {
+                    engine.unline();
                     engine.repeat(mode);
                 }
+                self.preload_next().await;
                 self.publish();
             }
             PlayerCmd::CycleRepeat => {
@@ -1563,7 +1589,7 @@ impl PlaybackActor {
             }
             PlayerCmd::SetNormalization { enabled } => {
                 self.tuning.normalisation = enabled;
-                for (_, engine) in self.engines.values() {
+                for (_, _, engine) in self.engines.values() {
                     engine.retune(self.tuning);
                 }
                 self.publish();
@@ -1590,6 +1616,11 @@ impl PlaybackActor {
                     self.advance_queue(false).await;
                 }
             }
+            PlayerCmd::RefreshProvider { source } => {
+                if let Some((_, _, engine)) = self.engines.remove(&source) {
+                    engine.stop();
+                }
+            }
         }
     }
 
@@ -1603,7 +1634,7 @@ impl PlaybackActor {
             && self
                 .engines
                 .get(&source)
-                .is_some_and(|(current_gen, _)| *current_gen == generation)
+                .is_some_and(|(current_gen, _, _)| *current_gen == generation)
         {
             self.engines.remove(&source);
         }
@@ -1701,12 +1732,14 @@ impl PlaybackActor {
         if self.repeat == Repeat::All
             && let Some(track) = self.order.reset()
         {
-            self.load_track(&track, Duration::ZERO, false).await;
+            let next_source = source_of(&track, prev_source.as_ref());
+            let segue = automatic && can_segue(prev_source.as_ref(), &next_source);
+            self.load_track(&track, Duration::ZERO, segue).await;
             return;
         }
         self.order.finish();
         if let Some(source) = self.active_source
-            && let Some((_, engine)) = self.engines.get(&source)
+            && let Some((_, _, engine)) = self.engines.get(&source)
         {
             engine.stop();
         }
@@ -1714,6 +1747,7 @@ impl PlaybackActor {
         self.position = Duration::ZERO;
         self.duration = Duration::ZERO;
         self.can_dj_next = false;
+        self.current_cover = None;
         self.publish();
     }
 
@@ -1731,7 +1765,7 @@ impl PlaybackActor {
 
         if let Some(prev) = self.active_source
             && prev != target_source
-            && let Some((_, prev_engine)) = self.engines.get(&prev)
+            && let Some((_, _, prev_engine)) = self.engines.get(&prev)
         {
             prev_engine.stop();
         }
@@ -1753,8 +1787,11 @@ impl PlaybackActor {
         self.error = None;
         self.play_when_ready = true;
         self.preloaded_id = None;
+        self.current_cover = self
+            .upgrade_cover_url(target_source, track.cover.as_deref())
+            .await;
 
-        let first_attempt = if let Some((_, engine)) = self.engines.get(&target_source) {
+        let first_attempt = if let Some((_, _, engine)) = self.engines.get(&target_source) {
             engine.set_gain(effective_gain(self.volume, self.ducked));
             engine.repeat(self.repeat);
             engine.load(&track_id, at, segue)
@@ -1770,7 +1807,7 @@ impl PlaybackActor {
                 return;
             };
             self.active_generation = new_gen;
-            if let Some((_, engine)) = self.engines.get(&target_source) {
+            if let Some((_, _, engine)) = self.engines.get(&target_source) {
                 engine.set_gain(effective_gain(self.volume, self.ducked));
                 engine.repeat(self.repeat);
                 if let Err(retry_error) = engine.load(&track_id, at, segue) {
@@ -1785,23 +1822,36 @@ impl PlaybackActor {
     }
 
     async fn ensure_engine(&mut self, source: SourceKind) -> Option<(u64, &Box<dyn Player>)> {
+        let now_online = match source {
+            SourceKind::Local => true,
+            SourceKind::Spotify => self.providers.read().await.spotify.is_some(),
+            SourceKind::YouTube => self.providers.read().await.youtube.is_some(),
+        };
+        if let Some((_, cached_online, _)) = self.engines.get(&source)
+            && !*cached_online
+            && now_online
+            && let Some((_, _, old)) = self.engines.remove(&source)
+        {
+            log::info!("playback: upgrading {source:?} engine from offline to signed-in session");
+            old.stop();
+        }
         if !self.engines.contains_key(&source) {
-            let factory: Arc<dyn PlaybackFactory> = match source {
-                SourceKind::Local => local::playback_factory(),
+            let (factory, is_online): (Arc<dyn PlaybackFactory>, bool) = match source {
+                SourceKind::Local => (local::playback_factory(), true),
                 SourceKind::Spotify => {
                     let guard = self.providers.read().await;
                     if let Some(session) = &guard.spotify {
-                        session.playback.clone()
+                        (session.playback.clone(), true)
                     } else {
-                        self.spotify_provider.offline_playback()?
+                        (self.spotify_provider.offline_playback()?, false)
                     }
                 }
                 SourceKind::YouTube => {
                     let guard = self.providers.read().await;
                     if let Some(session) = &guard.youtube {
-                        session.playback.clone()
+                        (session.playback.clone(), true)
                     } else {
-                        self.youtube_provider.offline_playback()?
+                        (self.youtube_provider.offline_playback()?, false)
                     }
                 }
             };
@@ -1832,18 +1882,27 @@ impl PlaybackActor {
                     }
                 }
             });
-            self.engines.insert(source, (generation, player));
+            self.engines.insert(source, (generation, is_online, player));
         }
         self.engines
             .get(&source)
-            .map(|(generation, player)| (*generation, player))
+            .map(|(generation, _, player)| (*generation, player))
     }
 
     async fn preload_next(&mut self) {
         let Some(active) = self.active_source else {
             return;
         };
-        let Some(next) = self.order.upcoming().next() else {
+        let next = match self.repeat {
+            Repeat::One => self.order.current(),
+            Repeat::All => self
+                .order
+                .upcoming()
+                .next()
+                .or_else(|| self.order.past().next()),
+            Repeat::Off => self.order.upcoming().next(),
+        };
+        let Some(next) = next else {
             return;
         };
         let Some(next_id) = next.id.as_ref() else {
@@ -1857,7 +1916,7 @@ impl PlaybackActor {
         if self.preloaded_id.as_ref() == Some(next_id) {
             return;
         }
-        if let Some((_, engine)) = self.engines.get(&active)
+        if let Some((_, _, engine)) = self.engines.get(&active)
             && engine.preload(next_id, true).is_ok()
         {
             self.preloaded_id = Some(next_id.clone());
@@ -1866,7 +1925,7 @@ impl PlaybackActor {
 
     fn apply_gain(&self) {
         let gain = effective_gain(self.volume, self.ducked);
-        for (_, engine) in self.engines.values() {
+        for (_, _, engine) in self.engines.values() {
             engine.set_gain(gain);
         }
     }
@@ -1877,6 +1936,65 @@ impl PlaybackActor {
         self.error = Some(message.to_owned());
         self.listener.on_toast(message.to_owned());
         self.publish();
+    }
+
+    async fn interleave_dj_lead_ins(
+        &self,
+        tracks: Vec<Track>,
+        index: usize,
+    ) -> (Vec<Track>, usize) {
+        let Some(spotify) = self.providers.read().await.spotify.clone() else {
+            return (tracks, index);
+        };
+        let Some(dj) = spotify.features.get::<dyn Dj>() else {
+            return (tracks, index);
+        };
+        let has_speech = tracks
+            .iter()
+            .any(|track| track.id.as_ref().is_some_and(|id| dj.speaks(id)));
+        if has_speech {
+            return (tracks, index);
+        }
+        let mut voiced = Vec::with_capacity(tracks.len() * 2);
+        let mut start = index;
+        let mut added = 0usize;
+        for (at, track) in tracks.into_iter().enumerate() {
+            if at == index {
+                start = voiced.len();
+            }
+            let source = track.meta.source.clone();
+            if let Some(id) = &track.id {
+                for mut lead in dj.lead_in(id) {
+                    if lead.meta.source.is_none() {
+                        lead.meta.edit(|meta| meta.source = source.clone());
+                    }
+                    added += 1;
+                    voiced.push(lead);
+                }
+            }
+            voiced.push(track);
+        }
+        if added > 0 {
+            log::info!("dj: interleaved {added} spoken intro links into queue");
+        }
+        (voiced, start)
+    }
+
+    async fn upgrade_cover_url(&self, source: SourceKind, cover: Option<&str>) -> Option<String> {
+        let raw = cover?;
+        let guard = self.providers.read().await;
+        let upgraded = match source {
+            SourceKind::Spotify => guard
+                .spotify
+                .as_ref()
+                .and_then(|s| s.api.cover_at(raw, CoverSize::Full)),
+            SourceKind::YouTube => guard
+                .youtube
+                .as_ref()
+                .and_then(|s| s.api.cover_at(raw, CoverSize::Full)),
+            SourceKind::Local => None,
+        };
+        Some(upgraded.unwrap_or_else(|| raw.to_owned()))
     }
 
     async fn dj_next_index(&self) -> Option<usize> {
@@ -1920,10 +2038,13 @@ impl PlaybackActor {
             .past()
             .map(|track| TrackDto::from_track(track, default_source))
             .collect();
-        let current = self
+        let mut current = self
             .order
             .current()
             .map(|track| TrackDto::from_track(track, default_source));
+        if let (Some(cur), Some(cover)) = (current.as_mut(), self.current_cover.as_ref()) {
+            cur.cover_url = Some(cover.clone());
+        }
         let upcoming: Vec<TrackDto> = self
             .order
             .upcoming()

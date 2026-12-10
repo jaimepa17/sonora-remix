@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,10 +22,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -33,6 +37,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -129,7 +137,31 @@ fun LogsSheet(
 ) {
   val context = LocalContext.current
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-  val reversedLogs = logs.asReversed()
+  var showAdvanced by remember { mutableStateOf(false) }
+
+  val exportLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("text/plain"),
+  ) { uri ->
+    if (uri == null) return@rememberLauncherForActivityResult
+    runCatching {
+      context.contentResolver.openOutputStream(uri)?.use { stream ->
+        stream.write(LogsFormatter.formatReport(logs).toByteArray(Charsets.UTF_8))
+      } ?: error("No se pudo abrir el archivo de destino")
+    }.onSuccess {
+      onShowMessage("Logs avanzados exportados a .txt")
+    }.onFailure { err ->
+      onShowMessage("Error al exportar .txt: ${err.message}")
+    }
+  }
+
+  val visibleLogs = remember(logs, showAdvanced) {
+    val filtered = if (showAdvanced) {
+      logs
+    } else {
+      logs.filter { it.level == LogLevel.ERROR || it.level == LogLevel.WARN }
+    }
+    filtered.asReversed()
+  }
 
   ModalBottomSheet(
     onDismissRequest = onDismiss,
@@ -152,7 +184,7 @@ fun LogsSheet(
           val errors = logs.count { it.level == LogLevel.ERROR }
           val warns = logs.count { it.level == LogLevel.WARN }
           Text(
-            text = "${logs.size} entradas · $errors errores · $warns avisos",
+            text = "${logs.size} totales · $errors errores · $warns avisos",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -160,6 +192,21 @@ fun LogsSheet(
         TextButton(onClick = onRefresh) {
           Text("Actualizar")
         }
+      }
+
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        FilterChip(
+          selected = !showAdvanced,
+          onClick = { showAdvanced = false },
+          label = { Text("Errores y avisos") },
+        )
+        FilterChip(
+          selected = showAdvanced,
+          onClick = { showAdvanced = true },
+          label = { Text("Avanzado (${logs.size})") },
+        )
       }
 
       Row(
@@ -177,6 +224,17 @@ fun LogsSheet(
           Text(" Copiar", maxLines = 1)
         }
 
+        OutlinedButton(
+          onClick = {
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+            exportLauncher.launch("sonora-remix-logs-$stamp.txt")
+          },
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(Icons.Rounded.SaveAlt, contentDescription = null)
+          Text(" .txt", maxLines = 1)
+        }
+
         Button(
           onClick = {
             copyToClipboard(context, LogsFormatter.formatReport(logs))
@@ -190,7 +248,7 @@ fun LogsSheet(
                 onShowMessage("No se pudo abrir el navegador; logs copiados")
               }
           },
-          modifier = Modifier.weight(1.2f),
+          modifier = Modifier.weight(1.1f),
         ) {
           Icon(Icons.Rounded.BugReport, contentDescription = null)
           Text(" Reportar", maxLines = 1)
@@ -201,14 +259,18 @@ fun LogsSheet(
         }
       }
 
-      if (reversedLogs.isEmpty()) {
+      if (visibleLogs.isEmpty()) {
         Card(
           colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
           ),
         ) {
           Text(
-            text = "No hay registros todavía. Los errores de red, reproducción y pánicos se guardan aquí automáticamente.",
+            text = if (showAdvanced) {
+              "No hay registros todavía. Los eventos del motor, proveedores y pánicos se guardan aquí."
+            } else {
+              "No hay errores ni avisos registrados. Activa 'Avanzado' o exporta el .txt para ver el historial completo."
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(16.dp),
@@ -219,7 +281,7 @@ fun LogsSheet(
           modifier = Modifier.weight(1f),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          items(reversedLogs) { entry ->
+          items(visibleLogs) { entry ->
             LogEntryCard(entry = entry)
           }
           item { Spacer(modifier = Modifier.height(16.dp)) }

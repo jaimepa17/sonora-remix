@@ -8,7 +8,7 @@ use log::{Level, LevelFilter, Log, Metadata, Record};
 
 use crate::models::{LogEntryDto, LogLevel};
 
-const MAX_ENTRIES: usize = 400;
+const MAX_ENTRIES: usize = 1000;
 
 static BUFFER: OnceLock<Mutex<VecDeque<LogEntryDto>>> = OnceLock::new();
 static LOGGER: OnceLock<RingLogger> = OnceLock::new();
@@ -53,7 +53,7 @@ pub fn install() {
             ),
         });
         if log::set_logger(logger).is_ok() {
-            log::set_max_level(LevelFilter::Info);
+            log::set_max_level(LevelFilter::Debug);
         }
     });
 }
@@ -100,12 +100,14 @@ struct RingLogger {
 
 impl Log for RingLogger {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.level() <= Level::Info
+        metadata.level() <= Level::Debug
     }
 
     fn log(&self, record_item: &Record<'_>) {
         #[cfg(target_os = "android")]
-        self.inner.log(record_item);
+        if record_item.level() <= Level::Info {
+            self.inner.log(record_item);
+        }
 
         if !self.enabled(record_item.metadata()) {
             return;
@@ -116,15 +118,20 @@ impl Log for RingLogger {
             Level::Info | Level::Debug | Level::Trace => LogLevel::Info,
         };
         let target = record_item.target();
-        // Keep the ring buffer focused on errors, warnings, and sonora/playback/provider info.
-        let keep_info = target.starts_with("sonora")
+        let keep_crate = target.starts_with("sonora")
             || target.starts_with("sound")
             || target.starts_with("engine")
             || target.starts_with("spotify")
             || target.starts_with("youtube")
+            || target.starts_with("ytmusic")
             || target.starts_with("local");
-        if matches!(level, LogLevel::Error | LogLevel::Warn) || keep_info {
-            record(level, target, format!("{}", record_item.args()));
+        if matches!(level, LogLevel::Error | LogLevel::Warn) || keep_crate {
+            let msg = if record_item.level() == Level::Debug {
+                format!("[debug] {}", record_item.args())
+            } else {
+                format!("{}", record_item.args())
+            };
+            record(level, target, msg);
         }
     }
 

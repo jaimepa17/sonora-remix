@@ -11,9 +11,9 @@ use music::features::{
     CollectionRadio, PlaylistCovers, PlaylistOrder, PlaylistVisibility, Radio, SkipSegments,
 };
 use music::{
-    Album, AlbumCatalogue, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, Feed, Genre,
-    GenreDetail, HomeFeed, MediaKind, MusicApi, Playlist, PlaylistDetail, RadioSeed, SUGGESTIONS,
-    SavedArtist, SkipSegment, Track, UserProfile, escape,
+    Album, AlbumCatalogue, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, CoverSize, Feed,
+    Genre, GenreDetail, HomeFeed, MediaKind, MusicApi, Playlist, PlaylistDetail, RadioSeed,
+    SUGGESTIONS, SavedArtist, SkipSegment, Track, UserProfile, escape,
 };
 use tokio::task::JoinSet;
 use ytmusic::YtMusic;
@@ -152,6 +152,10 @@ impl YouTubeClient {
 impl MusicApi for YouTubeClient {
     fn connect(&self) -> Option<Arc<Connect>> {
         self.remote.clone()
+    }
+
+    fn cover_at(&self, cover: &str, size: CoverSize) -> Option<String> {
+        wire::cover_at(cover, size)
     }
 
     fn share_url(&self, kind: MediaKind, id: &str) -> Option<String> {

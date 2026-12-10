@@ -351,19 +351,28 @@ private fun PlayerTabContent(
                     )
                 }
                 IconButton(onClick = onCycleRepeat) {
-                    Icon(
-                        imageVector = if (snapshot.repeat == RepeatMode.ONE) {
-                            Icons.Rounded.RepeatOne
-                        } else {
-                            Icons.Rounded.Repeat
-                        },
-                        contentDescription = "Repetir",
-                        tint = if (snapshot.repeat == RepeatMode.OFF) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        },
-                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = if (snapshot.repeat == RepeatMode.ONE) {
+                                Icons.Rounded.RepeatOne
+                            } else {
+                                Icons.Rounded.Repeat
+                            },
+                            contentDescription = "Repetir",
+                            tint = if (snapshot.repeat == RepeatMode.OFF) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                        )
+                        if (snapshot.repeat != RepeatMode.OFF) {
+                            Text(
+                                text = if (snapshot.repeat == RepeatMode.ALL) "Lista" else "Una",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
                 }
             }
 

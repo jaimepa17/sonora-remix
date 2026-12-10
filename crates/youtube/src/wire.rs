@@ -249,10 +249,20 @@ pub fn thumbnail_at(url: &str, edge: u32) -> Option<String> {
     Some(format!("{base}={options}"))
 }
 
+/// Rewrites a YouTube thumbnail URL to the requested [`music::CoverSize`].
+pub(crate) fn cover_at(url: &str, size: music::CoverSize) -> Option<String> {
+    let edge = match size {
+        music::CoverSize::Large => 640,
+        music::CoverSize::Full => 1200,
+    };
+    let upgraded = resized(url, edge);
+    (upgraded != url).then_some(upgraded)
+}
+
 /// Rewrites the `=w<width>-h<height>` options of a googleusercontent url so its longer edge is
 /// at least `edge`, keeping the aspect and every other option. Any other url, or one already
 /// that large, comes back unchanged.
-fn resized(url: &str, edge: u32) -> String {
+pub(crate) fn resized(url: &str, edge: u32) -> String {
     let Some((base, options)) = url.rsplit_once('=') else {
         return url.to_owned();
     };
