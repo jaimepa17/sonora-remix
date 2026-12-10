@@ -33,6 +33,12 @@ concurrency:
   group: release-cache-${{ github.ref }}
   cancel-in-progress: true
 
+# The called workflows declare `contents: write` for the release they publish on a tag. A called
+# workflow can never ask for more than the caller's token allows, so the caller has to grant it
+# even though a warm run publishes nothing.
+permissions:
+  contents: write
+
 jobs:
   windows:
     uses: ./.github/workflows/windows-release.yml
