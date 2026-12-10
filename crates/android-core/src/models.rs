@@ -712,3 +712,20 @@ fn hub_shelf_dto(shelf: &HubShelf, source: SourceKind) -> Option<HubShelfDto> {
         items,
     })
 }
+
+/// Severity level for an entry in the in-app diagnostic log buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum LogLevel {
+    Error,
+    Warn,
+    Info,
+}
+
+/// One captured diagnostic log entry from Rust or Kotlin.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct LogEntryDto {
+    pub timestamp_ms: u64,
+    pub level: LogLevel,
+    pub tag: String,
+    pub message: String,
+}

@@ -2,6 +2,7 @@
 
 mod android_init;
 pub mod callbacks;
+pub mod logs;
 pub mod models;
 pub mod runtime;
 pub mod saf_store;
@@ -11,8 +12,8 @@ uniffi::setup_scaffolding!();
 pub use callbacks::{FileOpener, StateListener};
 pub use models::{
     AlbumDetailDto, AlbumDto, ArtistDetailDto, ArtistDto, ArtistRefDto, AuthState, CoreError,
-    HubItemDto, HubItemKind, HubSectionDto, HubShelfDto, LyricLineDto, LyricsDto, PlaybackSnapshot,
-    PlaybackStatus, PlaylistDetailDto, PlaylistDto, ProviderStatus, RepeatMode, SafRootDto,
-    SafTrackInput, SearchResultDto, SourceKind, TrackDto,
+    HubItemDto, HubItemKind, HubSectionDto, HubShelfDto, LogEntryDto, LogLevel, LyricLineDto,
+    LyricsDto, PlaybackSnapshot, PlaybackStatus, PlaylistDetailDto, PlaylistDto, ProviderStatus,
+    RepeatMode, SafRootDto, SafTrackInput, SearchResultDto, SourceKind, TrackDto,
 };
 pub use runtime::SonoraCore;

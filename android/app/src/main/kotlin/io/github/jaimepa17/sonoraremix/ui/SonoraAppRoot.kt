@@ -108,6 +108,8 @@ fun SonoraAppRoot(
     val lyricsLoading by viewModel.lyricsLoading.collectAsStateWithLifecycle()
     val showYouTubeLogin by viewModel.showYouTubeLogin.collectAsStateWithLifecycle()
     val pendingAddTrack by viewModel.pendingAddTrack.collectAsStateWithLifecycle()
+    val logs by viewModel.logs.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     var showNowPlaying by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -272,6 +274,8 @@ fun SonoraAppRoot(
                                     providers = providers,
                                     safRoots = safRoots,
                                     snapshot = snapshot,
+                                    logs = logs,
+                                    updateState = updateState,
                                     onSignInSpotify = viewModel::signInSpotify,
                                     onCancelSpotify = viewModel::cancelSpotifySignIn,
                                     onOpenYouTubeSignIn = viewModel::openYouTubeSignIn,
@@ -281,6 +285,12 @@ fun SonoraAppRoot(
                                     onRemoveSafRoot = viewModel::removeSafRoot,
                                     onSetNormalization = viewModel::setNormalization,
                                     onSetEqualizer = viewModel::setEqualizer,
+                                    onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
+                                    onDownloadUpdate = viewModel::downloadAndInstallUpdate,
+                                    onInstallUpdate = viewModel::installPendingUpdate,
+                                    onRefreshLogs = viewModel::refreshLogs,
+                                    onClearLogs = viewModel::clearLogs,
+                                    onShowMessage = viewModel::showMessage,
                                 )
                             }
                         }

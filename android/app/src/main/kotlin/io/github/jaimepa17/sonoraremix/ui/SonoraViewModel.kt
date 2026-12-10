@@ -8,10 +8,14 @@ import androidx.lifecycle.viewModelScope
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import io.github.jaimepa17.sonoraremix.BuildConfig
 import io.github.jaimepa17.sonoraremix.core.SonoraCoreHolder
 import io.github.jaimepa17.sonoraremix.core.readableCoreMessage
 import io.github.jaimepa17.sonoraremix.local.SafLibraryImporter
 import io.github.jaimepa17.sonoraremix.playback.SonoraMediaService
+import io.github.jaimepa17.sonoraremix.update.ReleaseUpdate
+import io.github.jaimepa17.sonoraremix.update.UpdateManager
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -32,6 +36,8 @@ import uniffi.sonora_android_core.ArtistDetailDto
 import uniffi.sonora_android_core.ArtistDto
 import uniffi.sonora_android_core.AuthState
 import uniffi.sonora_android_core.HubSectionDto
+import uniffi.sonora_android_core.LogEntryDto
+import uniffi.sonora_android_core.LogLevel
 import uniffi.sonora_android_core.LyricsDto
 import uniffi.sonora_android_core.PlaybackSnapshot
 import uniffi.sonora_android_core.PlaybackStatus
@@ -75,6 +81,16 @@ sealed interface DetailUiState {
     data class Artist(val detail: ArtistDetailDto) : DetailUiState
     data class Playlist(val detail: PlaylistDetailDto) : DetailUiState
     data class Error(val message: String) : DetailUiState
+}
+
+sealed interface UpdateUiState {
+    data object Idle : UpdateUiState
+    data object Checking : UpdateUiState
+    data class UpToDate(val currentVersion: String) : UpdateUiState
+    data class Available(val update: ReleaseUpdate) : UpdateUiState
+    data class Downloading(val update: ReleaseUpdate, val progress: Float) : UpdateUiState
+    data class ReadyToInstall(val update: ReleaseUpdate, val apkFile: File) : UpdateUiState
+    data class Error(val message: String) : UpdateUiState
 }
 
 /**
@@ -158,6 +174,12 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
     private val _pendingAddTrack = MutableStateFlow<TrackDto?>(null)
     val pendingAddTrack: StateFlow<TrackDto?> = _pendingAddTrack.asStateFlow()
 
+    private val _logs = MutableStateFlow<List<LogEntryDto>>(emptyList())
+    val logs: StateFlow<List<LogEntryDto>> = _logs.asStateFlow()
+
+    private val _updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
+    val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+
     private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
 
@@ -170,10 +192,13 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
         SonoraCoreHolder.initialize(application)
         connectMediaController()
         refreshAll()
+        refreshLogs()
+        checkForUpdates(silent = true)
 
         viewModelScope.launch {
             SonoraCoreHolder.toastEvents.collect { msg ->
                 _snackbarMessages.tryEmit(msg)
+                refreshLogs()
             }
         }
 
@@ -724,6 +749,113 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
             _lyricsLoading.value = true
             _lyrics.value = runCatching { SonoraCoreHolder.core().loadLyrics(track) }.getOrNull()
             _lyricsLoading.value = false
+        }
+    }
+
+    fun showMessage(message: String) {
+        _snackbarMessages.tryEmit(message)
+    }
+
+    fun refreshLogs() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { SonoraCoreHolder.core().recentLogs() }
+                .onSuccess { _logs.value = it }
+        }
+    }
+
+    fun clearLogs() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { SonoraCoreHolder.core().clearLogs() }
+            _logs.value = emptyList()
+        }
+    }
+
+    fun appendLog(level: LogLevel, tag: String, message: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { SonoraCoreHolder.core().appendLog(level, tag, message) }
+            refreshLogs()
+        }
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        if (_updateState.value is UpdateUiState.Checking ||
+            _updateState.value is UpdateUiState.Downloading
+        ) {
+            return
+        }
+        viewModelScope.launch {
+            if (!silent) {
+                _updateState.value = UpdateUiState.Checking
+            }
+            val current = BuildConfig.VERSION_NAME
+            runCatching { UpdateManager.checkForUpdate(current) }
+                .onSuccess { update ->
+                    if (update != null) {
+                        _updateState.value = UpdateUiState.Available(update)
+                        if (silent) {
+                            _snackbarMessages.tryEmit("Nueva versión disponible: v${update.version}")
+                        }
+                    } else if (!silent) {
+                        _updateState.value = UpdateUiState.UpToDate(current)
+                    }
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "No se pudo buscar actualizaciones"
+                    appendLog(LogLevel.WARN, "updater", msg)
+                    if (!silent) {
+                        _updateState.value = UpdateUiState.Error(msg)
+                    }
+                }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val current = _updateState.value
+        val update = when (current) {
+            is UpdateUiState.Available -> current.update
+            is UpdateUiState.Error -> return
+            else -> return
+        }
+        viewModelScope.launch {
+            _updateState.value = UpdateUiState.Downloading(update, 0f)
+            runCatching {
+                UpdateManager.downloadApk(getApplication(), update) { progress ->
+                    _updateState.value = UpdateUiState.Downloading(update, progress)
+                }
+            }.onSuccess { apkFile ->
+                _updateState.value = UpdateUiState.ReadyToInstall(update, apkFile)
+                val launched = runCatching {
+                    UpdateManager.installApk(getApplication(), apkFile)
+                }.getOrElse { err ->
+                    appendLog(LogLevel.ERROR, "updater", "installApk failed: ${err.message}")
+                    _snackbarMessages.tryEmit("No se pudo abrir el instalador: ${err.message}")
+                    false
+                }
+                if (!launched) {
+                    _snackbarMessages.tryEmit(
+                        "Activa 'Instalar aplicaciones desconocidas' y vuelve a pulsar Instalar",
+                    )
+                }
+            }.onFailure { err ->
+                val msg = err.message ?: "Error al descargar la actualización"
+                appendLog(LogLevel.ERROR, "updater", msg)
+                _updateState.value = UpdateUiState.Error(msg)
+            }
+        }
+    }
+
+    fun installPendingUpdate() {
+        val ready = _updateState.value as? UpdateUiState.ReadyToInstall ?: return
+        runCatching {
+            val launched = UpdateManager.installApk(getApplication(), ready.apkFile)
+            if (!launched) {
+                _snackbarMessages.tryEmit(
+                    "Activa 'Instalar aplicaciones desconocidas' y vuelve a pulsar Instalar",
+                )
+            }
+        }.onFailure { err ->
+            appendLog(LogLevel.ERROR, "updater", "installPendingUpdate failed: ${err.message}")
+            _snackbarMessages.tryEmit("No se pudo abrir el instalador: ${err.message}")
         }
     }
 }

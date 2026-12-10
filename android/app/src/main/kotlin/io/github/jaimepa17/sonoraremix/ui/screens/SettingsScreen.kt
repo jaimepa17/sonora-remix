@@ -14,15 +14,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -31,15 +34,21 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.github.jaimepa17.sonoraremix.BuildConfig
+import io.github.jaimepa17.sonoraremix.ui.UpdateUiState
 import io.github.jaimepa17.sonoraremix.ui.components.SourceBadge
 import io.github.jaimepa17.sonoraremix.ui.format.PlaybackFormatters
 import uniffi.sonora_android_core.AuthState
+import uniffi.sonora_android_core.LogEntryDto
+import uniffi.sonora_android_core.LogLevel
 import uniffi.sonora_android_core.PlaybackSnapshot
 import uniffi.sonora_android_core.ProviderStatus
 import uniffi.sonora_android_core.SafRootDto
@@ -47,13 +56,15 @@ import uniffi.sonora_android_core.SourceKind
 
 /**
  * Settings screen managing provider authentication (Spotify PKCE, YouTube Music WebView cookies),
- * SAF local folder imports, audio DSP (normalization + 10-band EQ), and engine info.
+ * SAF local folder imports, audio DSP (normalization + 10-band EQ), updates, and diagnostic logs.
  */
 @Composable
 fun SettingsScreen(
     providers: List<ProviderStatus>,
     safRoots: List<SafRootDto>,
     snapshot: PlaybackSnapshot,
+    logs: List<LogEntryDto>,
+    updateState: UpdateUiState,
     onSignInSpotify: () -> Unit,
     onCancelSpotify: () -> Unit,
     onOpenYouTubeSignIn: () -> Unit,
@@ -63,9 +74,16 @@ fun SettingsScreen(
     onRemoveSafRoot: (String) -> Unit,
     onSetNormalization: (Boolean) -> Unit,
     onSetEqualizer: (Boolean, List<Float>) -> Unit,
+    onCheckUpdates: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
+    onRefreshLogs: () -> Unit,
+    onClearLogs: () -> Unit,
+    onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val eqDraft = remember { mutableStateListOf<Float>().apply { repeat(10) { add(0f) } } }
+    var showLogsSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(snapshot.eqBandsDb) {
         for (i in 0 until 10) {
@@ -272,6 +290,58 @@ fun SettingsScreen(
         }
 
         item {
+            Text("Actualizaciones y diagnóstico", style = MaterialTheme.typography.titleMedium)
+        }
+
+        item {
+            UpdateCard(
+                updateState = updateState,
+                onCheckUpdates = onCheckUpdates,
+                onDownloadUpdate = onDownloadUpdate,
+                onInstallUpdate = onInstallUpdate,
+            )
+        }
+
+        item {
+            val errorCount = logs.count { it.level == LogLevel.ERROR }
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Rounded.BugReport, contentDescription = null)
+                        Text("Registros y diagnóstico", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        text = if (errorCount > 0) {
+                            "${logs.size} registros guardados ($errorCount errores). Puedes copiarlos o abrir un reporte en GitHub."
+                        } else {
+                            "${logs.size} registros guardados. Los fallos de red, motor y pánicos se registran automáticamente."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            onRefreshLogs()
+                            showLogsSheet = true
+                        },
+                    ) {
+                        Text("Ver registros y reportar")
+                    }
+                }
+            }
+        }
+
+        item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
             ) {
@@ -295,6 +365,127 @@ fun SettingsScreen(
         }
 
         item { Spacer(modifier = Modifier.height(16.dp)) }
+    }
+
+    if (showLogsSheet) {
+        LogsSheet(
+            logs = logs,
+            onRefresh = onRefreshLogs,
+            onClear = onClearLogs,
+            onShowMessage = onShowMessage,
+            onDismiss = { showLogsSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun UpdateCard(
+    updateState: UpdateUiState,
+    onCheckUpdates: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Rounded.SystemUpdate, contentDescription = null)
+                Text("Actualizaciones", style = MaterialTheme.typography.titleMedium)
+            }
+
+            when (updateState) {
+                UpdateUiState.Idle -> {
+                    Text(
+                        text = "Versión instalada: v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(onClick = onCheckUpdates) {
+                        Text("Buscar actualizaciones")
+                    }
+                }
+                UpdateUiState.Checking -> {
+                    Text(
+                        text = "Comprobando releases en GitHub...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                is UpdateUiState.UpToDate -> {
+                    Text(
+                        text = "Estás al día (v${updateState.currentVersion}).",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(onClick = onCheckUpdates) {
+                        Text("Comprobar de nuevo")
+                    }
+                }
+                is UpdateUiState.Available -> {
+                    Text(
+                        text = "Nueva versión disponible: v${updateState.update.version} (actual: v${BuildConfig.VERSION_NAME})",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    if (updateState.update.notes.isNotBlank()) {
+                        Text(
+                            text = updateState.update.notes.take(280),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onDownloadUpdate) {
+                            Text("Descargar e instalar")
+                        }
+                        OutlinedButton(onClick = onCheckUpdates) {
+                            Text("Recomprobar")
+                        }
+                    }
+                }
+                is UpdateUiState.Downloading -> {
+                    val pct = (updateState.progress * 100).toInt().coerceIn(0, 100)
+                    Text(
+                        text = "Descargando v${updateState.update.version}... $pct%",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    LinearProgressIndicator(
+                        progress = { updateState.progress },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                is UpdateUiState.ReadyToInstall -> {
+                    Text(
+                        text = "APK v${updateState.update.version} descargado y listo para instalar.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Button(onClick = onInstallUpdate) {
+                        Text("Instalar APK")
+                    }
+                }
+                is UpdateUiState.Error -> {
+                    Text(
+                        text = updateState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    OutlinedButton(onClick = onCheckUpdates) {
+                        Text("Reintentar")
+                    }
+                }
+            }
+        }
     }
 }
 

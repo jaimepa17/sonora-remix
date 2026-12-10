@@ -32,9 +32,9 @@ use youtube::{YouTubeLyrics, YouTubeProvider};
 use crate::callbacks::{FileOpener, StateListener};
 use crate::models::{
     AlbumDetailDto, AlbumDto, ArtistDetailDto, ArtistDto, AuthState, CoreError, HubItemDto,
-    HubItemKind, HubSectionDto, HubShelfDto, LyricsDto, PlaybackSnapshot, PlaybackStatus,
-    PlaylistDetailDto, PlaylistDto, ProviderStatus, RepeatMode, SafRootDto, SafTrackInput,
-    SearchResultDto, SourceKind, TrackDto,
+    HubItemKind, HubSectionDto, HubShelfDto, LogEntryDto, LogLevel, LyricsDto, PlaybackSnapshot,
+    PlaybackStatus, PlaylistDetailDto, PlaylistDto, ProviderStatus, RepeatMode, SafRootDto,
+    SafTrackInput, SearchResultDto, SourceKind, TrackDto,
 };
 use crate::saf_store::{SafStore, SafTrackEntry};
 
@@ -1223,6 +1223,21 @@ impl SonoraCore {
             .clone()
     }
 
+    /// Returns captured diagnostic log entries from Rust and Kotlin.
+    pub fn recent_logs(&self) -> Vec<LogEntryDto> {
+        crate::logs::snapshot()
+    }
+
+    /// Clears captured diagnostic log entries.
+    pub fn clear_logs(&self) {
+        crate::logs::clear();
+    }
+
+    /// Appends one diagnostic log entry from Kotlin.
+    pub fn append_log(&self, level: LogLevel, tag: String, message: String) {
+        crate::logs::record(level, &tag, message);
+    }
+
     /// Resolves and ranks lyrics for `track` across local tags and online providers.
     pub fn load_lyrics(&self, track: TrackDto) -> Result<Option<LyricsDto>, CoreError> {
         let domain = track.to_track();
@@ -1584,6 +1599,14 @@ impl PlaybackActor {
             generation,
             event,
         } = msg;
+        if let PlaybackEvent::OutputChanged { .. } = &event
+            && self
+                .engines
+                .get(&source)
+                .is_some_and(|(current_gen, _)| *current_gen == generation)
+        {
+            self.engines.remove(&source);
+        }
         if self.active_source != Some(source) || self.active_generation != generation {
             return;
         }
@@ -1731,12 +1754,29 @@ impl PlaybackActor {
         self.play_when_ready = true;
         self.preloaded_id = None;
 
-        if let Some((_, engine)) = self.engines.get(&target_source) {
+        let first_attempt = if let Some((_, engine)) = self.engines.get(&target_source) {
             engine.set_gain(effective_gain(self.volume, self.ducked));
             engine.repeat(self.repeat);
-            if let Err(error) = engine.load(&track_id, at, segue) {
+            engine.load(&track_id, at, segue)
+        } else {
+            Ok(())
+        };
+
+        if let Err(error) = first_attempt {
+            log::warn!("playback: {target_source:?} engine closed, respawning: {error:#}");
+            self.engines.remove(&target_source);
+            let Some((new_gen, _)) = self.ensure_engine(target_source).await else {
                 self.fail_track(&format!("cannot start track: {error:#}"));
                 return;
+            };
+            self.active_generation = new_gen;
+            if let Some((_, engine)) = self.engines.get(&target_source) {
+                engine.set_gain(effective_gain(self.volume, self.ducked));
+                engine.repeat(self.repeat);
+                if let Err(retry_error) = engine.load(&track_id, at, segue) {
+                    self.fail_track(&format!("cannot start track: {retry_error:#}"));
+                    return;
+                }
             }
         }
 
@@ -1832,6 +1872,7 @@ impl PlaybackActor {
     }
 
     fn fail_track(&mut self, message: &str) {
+        log::error!("playback: {message}");
         self.status = PlaybackStatus::Error;
         self.error = Some(message.to_owned());
         self.listener.on_toast(message.to_owned());

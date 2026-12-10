@@ -1909,10 +1909,15 @@ fn open_stream(
     );
 
     let stream_failed = failed.clone();
+    let buffer_size = if cfg!(target_os = "android") {
+        cpal::BufferSize::Default
+    } else {
+        cpal::BufferSize::Fixed(frames)
+    };
     let builder = DeviceSinkBuilder::default()
         .with_device(device)
         .with_config(&config.config())
-        .with_buffer_size(cpal::BufferSize::Fixed(frames))
+        .with_buffer_size(buffer_size)
         .with_sample_format(config.sample_format())
         .with_error_callback(move |error| match error.kind() {
             cpal::ErrorKind::Xrun => log::debug!("output: buffer underrun"),

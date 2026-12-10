@@ -25,11 +25,7 @@ mod imp {
             .with_env(|env| -> jni::errors::Result<()> {
                 let mut result = Ok(());
                 INIT.call_once(|| {
-                    android_logger::init_once(
-                        android_logger::Config::default()
-                            .with_max_level(log::LevelFilter::Info)
-                            .with_tag("SonoraCore"),
-                    );
+                    crate::logs::install();
                     result = (|| -> jni::errors::Result<()> {
                         let vm = env.get_java_vm()?;
                         let global_ctx = env.new_global_ref(&context)?;
