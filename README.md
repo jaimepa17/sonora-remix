@@ -4,7 +4,7 @@
 
 **A Sonora fork that treats Spotify, YouTube Music and local files as sources of one library, not as separate profiles.**
 
-[Why this fork](#why-this-fork) · [What works](#what-works-today) · [Roadmap](#roadmap) · [Android](#a-native-android-app) · [Build](#building) · [License](#license)
+[Why this fork](#why-this-fork) · [What works](#what-works-today) · [Roadmap](#roadmap) · [Android](#a-native-android-app) · [Build](#building) · [Contributing](#contributing) · [License](#license)
 
 </div>
 
@@ -202,6 +202,19 @@ Both release workflows also run on `sonoraremix` through [`.github/workflows/rel
 cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
+
+## Contributing
+
+Pull requests go against `sonoraremix`, the branch this fork builds from. Run `cargo fmt`,
+`cargo test --workspace` and `cargo clippy --workspace --all-targets` before opening one, keep
+commits in Conventional Commits form with no body, and add a line under `## [Unreleased]` in
+[`CHANGELOG.md`](CHANGELOG.md) for anything someone using the app can observe. The rest of the
+conventions, including the screenshot rule, the accessibility bar and the translation workflow, is
+in [`.github/CONTRIBUTING.md`](.github/CONTRIBUTING.md).
+
+How CI, the release caches and the tags work, what a release must contain for the Android app to
+update itself, and how to build the Android core locally are documented in
+[`docs/RELEASING.md`](docs/RELEASING.md).
 
 ## Privacy and data
 

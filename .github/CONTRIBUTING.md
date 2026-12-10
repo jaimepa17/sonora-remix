@@ -35,7 +35,7 @@ open a pull request.
 
 ## Pull requests
 
-Open them against `main`. Commits follow [Conventional Commits](https://www.conventionalcommits.org/)
+Open them against `sonoraremix`, the branch this fork builds from. Commits follow [Conventional Commits](https://www.conventionalcommits.org/)
 with no body, and any major user-facing changes should be mentioned under `## [Unreleased]` in
 `CHANGELOG.md`. Keep each entry to one short line about what users can now do, without
 implementation details.
@@ -68,6 +68,11 @@ Use whatever tools you like, but you must understand, review and test what you s
 issues and replies in discussions must be your own words. A generated summary of a small change is fine,
 and so is AI proofreading or translation of text you wrote. Contributions that ignore this may be closed
 without comment.
+
+## Releases
+
+Releases are cut by pushing a tag, and both the release pipeline and the Android updater have
+rules a change must keep: see [`docs/RELEASING.md`](../docs/RELEASING.md).
 
 ## License
 
