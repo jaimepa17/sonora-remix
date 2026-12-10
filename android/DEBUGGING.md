@@ -113,6 +113,16 @@ Current status: `medium_phone` booted as `emulator-5554` on 2026-12-10. API 36, 
 Play Store image, setup complete. `ping accounts.spotify.com` resolves, but ICMP is dropped;
 test TCP/HTTP instead of ICMP.
 
+`android emulator start` waits for the boot, and a shell timeout can kill QEMU with it. In agent
+sessions, start the emulator detached instead:
+
+```powershell
+$emu = "$env:LOCALAPPDATA\Android\Sdk\emulator\emulator.exe"
+Start-Process -FilePath $emu `
+  -ArgumentList @('-avd','medium_phone','-no-window','-no-boot-anim','-gpu','swiftshader_indirect','-no-snapshot') `
+  -WindowStyle Hidden
+```
+
 ```powershell
 # List and start
 android emulator list --long
