@@ -33,8 +33,11 @@ permissions:
   contents: write
 
 concurrency:
-  group: android-release-${{ github.ref }}
-  cancel-in-progress: true
+  # A called run inherits the caller's `github.ref`, so the event name keeps a warm run from
+  # cancelling a tag release or a manual build of the same commit.
+  group: android-release-${{ github.event_name }}-${{ github.ref }}
+  # Only warm runs cancel each other; a release in flight is never interrupted.
+  cancel-in-progress: ${{ github.event_name == 'workflow_call' }}
 
 env:
   CARGO_TERM_COLOR: always

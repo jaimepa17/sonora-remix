@@ -16,6 +16,12 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  # A called run inherits the caller's `github.ref`, so the event name keeps a warm run from
+  # cancelling a tag release of the same commit.
+  group: remix-release-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_call' }}
+
 jobs:
   windows:
     name: windows portable
