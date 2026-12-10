@@ -3,7 +3,7 @@ name: release cache
 # A tag release can only read caches saved on the default branch, never another tag's, so a release
 # that only ever runs on tags starts every build cold. This workflow runs the release workflows
 # themselves on sonoraremix with publishing turned off, which saves the cargo registry, the target
-# directories and the Gradle caches the next tag will restore. It runs only when something a build
+# directories and the Gradle caches the next tag will restore. It runs when something a build
 # depends on changes, otherwise on the first day of the week, since a cache unused for seven days
 # is evicted.
 
@@ -16,14 +16,11 @@ on:
       - rust-toolchain.toml
       - .cargo/**
       - android/build.gradle.kts
+      - android/settings.gradle.kts
       - android/gradle/**
       - android/app/build.gradle.kts
-      - android/settings.gradle.kts
       - packaging/windows/**
       - scripts/build-android-core.sh
-      - .github/workflows/release-cache.yml
-      - .github/workflows/windows-release.yml
-      - .github/workflows/android-release.yml
   schedule:
     - cron: "0 4 * * 1"
   workflow_dispatch:
@@ -40,12 +37,67 @@ permissions:
   contents: write
 
 jobs:
+  # A push warms only the platform whose inputs it changed, so touching an Android dependency does
+  # not spend twenty minutes on a Windows build nobody asked for. A scheduled or manual run warms
+  # both, which is what keeps a tag release fast when nothing was pushed in between.
+  changes:
+    name: what to warm
+    runs-on: ubuntu-latest
+    outputs:
+      windows: ${{ steps.paths.outputs.windows }}
+      android: ${{ steps.paths.outputs.android }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" != push ]]; then
+            echo "windows=true" >> "$GITHUB_OUTPUT"
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          before="${{ github.event.before }}"
+          after="${{ github.event.after }}"
+          if [[ -z "$before" || "$before" == "0000000000000000000000000000000000000000" ]]; then
+            files="$(git diff --name-only "$after^" "$after")"
+          else
+            files="$(git diff --name-only "$before" "$after")"
+          fi
+
+          windows=false
+          android=false
+          while IFS= read -r file; do
+            case "$file" in
+              # Changing these rebuilds both platforms' dependency trees.
+              Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*)
+                windows=true
+                android=true
+                ;;
+              packaging/windows/*) windows=true ;;
+              android/build.gradle.kts|android/settings.gradle.kts|android/app/build.gradle.kts|android/gradle/*|scripts/build-android-core.sh)
+                android=true
+                ;;
+            esac
+          done <<< "$files"
+
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
+          echo "android=$android" >> "$GITHUB_OUTPUT"
+
   windows:
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
     uses: ./.github/workflows/windows-release.yml
     with:
       publish: false
 
   android:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     uses: ./.github/workflows/android-release.yml
     with:
       publish: false
