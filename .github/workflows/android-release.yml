@@ -59,7 +59,7 @@ jobs:
       - name: Install system tools and cargo-ndk
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build clang mold pkg-config
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build clang mold pkg-config libasound2-dev
           cargo install cargo-ndk --locked
 
       - name: Build native Rust core and UniFFI bindings
