@@ -1,9 +1,12 @@
 # AGENTS.md — Sonora Remix Android (Local PC + ADB Debugging)
 
+> Notas de la sesión actual: [`DEBUGGING.md`](DEBUGGING.md).
+
 ## Contexto del entorno
 - Proyecto: monorepo Rust + Kotlin/Jetpack Compose (`crates/android-core` + `android/`).
 - Dispositivo de pruebas conectado por USB/Wi-Fi ADB (ej. Samsung SM-S936B, `arm64-v8a`, Android API 36).
-- **Regla de oro:** nunca lanzar un release ni tocar `.github/workflows/` mientras se depura un bug. Todo se compila, instala y verifica primero en el dispositivo físico por ADB.
+- Emulador AVD `medium_phone` (`emulator-5554`, API 36, `x86_64`, Play Store) para iterar sin ocupar el teléfono.
+- **Regla de oro:** nunca lanzar un release ni tocar `.github/workflows/` mientras se depura un bug. Mientras el teléfono esté en uso, compilar, instalar y verificar primero en `emulator-5554`; reservar el teléfono para validación real de auth/audio/Bluetooth/OEM.
 
 ## Mapa rápido de archivos Android
 - `crates/android-core/src/runtime.rs`: `SonoraCore`, `restore_sessions`, `sign_in_*`, `PlaybackActor`, `load_track`, `ensure_engine`.
