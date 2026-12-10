@@ -1,0 +1,46 @@
+name: release cache
+
+# A tag release can only read caches saved on the default branch, never another tag's, so a release
+# that only ever runs on tags starts every build cold. This workflow runs the release workflows
+# themselves on sonoraremix with publishing turned off, which saves the cargo registry, the target
+# directories and the Gradle caches the next tag will restore. It runs only when something a build
+# depends on changes, otherwise on the first day of the week, since a cache unused for seven days
+# is evicted.
+
+on:
+  push:
+    branches: [sonoraremix]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .cargo/**
+      - android/build.gradle.kts
+      - android/gradle/**
+      - android/app/build.gradle.kts
+      - android/settings.gradle.kts
+      - packaging/windows/**
+      - scripts/build-android-core.sh
+      - .github/workflows/release-cache.yml
+      - .github/workflows/windows-release.yml
+      - .github/workflows/android-release.yml
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+# Only the newest warm build matters: a newer push cancels the one before it.
+concurrency:
+  group: release-cache-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    uses: ./.github/workflows/windows-release.yml
+    with:
+      publish: false
+
+  android:
+    uses: ./.github/workflows/android-release.yml
+    with:
+      publish: false
+    secrets: inherit

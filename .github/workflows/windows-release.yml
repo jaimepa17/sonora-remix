@@ -4,6 +4,14 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+  # release-cache.yml calls this on the default branch to save the target a tag release starts
+  # from, so that the tag itself compiles only what it changed.
+  workflow_call:
+    inputs:
+      publish:
+        description: "Publish the release, or only warm the cache when false"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -12,20 +20,50 @@ jobs:
   windows:
     name: windows portable
     runs-on: windows-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+
+      # Cargo on the runner's NTFS drive spends much of its time in the filesystem and Defender, so
+      # the checkout and its target directory move to a ReFS Dev Drive. Every step below that reads
+      # or writes the build runs in the copy the action makes there.
+      - uses: samypr100/setup-dev-drive@562171fe8df7401fdf582d766cd3b6ab80d5b1a0 # v4.1.0
+        with:
+          drive-size: 40GB
+          workspace-copy: true
 
       # The repository pins its toolchain in rust-toolchain.toml. `rustup show` installs it
       # and its components on the runner before cargo runs.
       - name: rust toolchain
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
         shell: bash
         run: rustup show
 
+      # A tag can read the default branch's cache but never another tag's, so this restores what
+      # release-cache.yml saved on sonoraremix and writes only when it runs on that branch itself.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: windows-x64-release
+          workspaces: ${{ env.DEV_DRIVE_WORKSPACE }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/sonoraremix' }}
+
       - name: build
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
         shell: bash
-        run: cargo build --release --locked --package sonora
+        run: cargo build --release --locked --package sonora --timings
+
+      # The timing report says which crates and which link step a build spends its time on.
+      - name: timings
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: timings-windows
+          path: ${{ env.DEV_DRIVE_WORKSPACE }}/target/cargo-timings/cargo-timing.html
 
       - name: package
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
         shell: pwsh
         run: |
           $version = "${{ github.ref_name }}"
@@ -55,10 +93,12 @@ jobs:
           "$hash  $zip" | Set-Content -Path "$zip.sha256" -Encoding ASCII
 
       - name: install Inno Setup
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
         shell: pwsh
         run: choco install innosetup --yes --no-progress
 
       - name: installer
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
         shell: pwsh
         run: |
           $version = "${{ github.ref_name }}"
@@ -68,18 +108,20 @@ jobs:
           $hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
           "$hash  $($setup.Name)" | Set-Content -Path "$($setup.FullName).sha256" -Encoding ASCII
 
+      # `inputs.publish` is unset on a tag push, and comparing an unset input with `false` is true
+      # in an Actions expression, so only a called run is asked whether it may publish.
       - name: release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') && (github.event_name != 'workflow_call' || inputs.publish == true)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
           name: Sonora Remix ${{ github.ref_name }}
           body_path: .github/remix-release-notes.md
           files: |
-            sonora-remix-${{ github.ref_name }}-windows-x64.zip
-            sonora-remix-${{ github.ref_name }}-windows-x64.zip.sha256
-            dist/Sonora-Remix-Setup-*.exe
-            dist/Sonora-Remix-Setup-*.exe.sha256
+            ${{ env.DEV_DRIVE_WORKSPACE }}/sonora-remix-${{ github.ref_name }}-windows-x64.zip
+            ${{ env.DEV_DRIVE_WORKSPACE }}/sonora-remix-${{ github.ref_name }}-windows-x64.zip.sha256
+            ${{ env.DEV_DRIVE_WORKSPACE }}/dist/Sonora-Remix-Setup-*.exe
+            ${{ env.DEV_DRIVE_WORKSPACE }}/dist/Sonora-Remix-Setup-*.exe.sha256
           fail_on_unmatched_files: true
           draft: false
           prerelease: false

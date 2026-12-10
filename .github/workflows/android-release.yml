@@ -10,9 +10,31 @@ on:
         description: "Optional version label (defaults to tag or dev)"
         required: false
         default: ""
+      abis:
+        description: "ABIs to build, space separated"
+        required: false
+        default: "arm64-v8a armeabi-v7a"
+  # release-cache.yml calls this on the default branch to save the target and the Gradle cache an
+  # Android tag starts from, so that the tag itself compiles only what it changed.
+  workflow_call:
+    inputs:
+      publish:
+        description: "Publish the release, or only warm the cache when false"
+        type: boolean
+        default: true
+      version:
+        type: string
+        default: ""
+      abis:
+        type: string
+        default: "arm64-v8a armeabi-v7a"
 
 permissions:
   contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -23,6 +45,7 @@ jobs:
   android-release:
     name: Build Android APK
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -46,26 +69,35 @@ jobs:
           rustup target add aarch64-linux-android armv7-linux-androideabi
           rustup show
 
-      - name: Cache Cargo and Gradle
-        uses: actions/cache@v4
+      # A tag can read the default branch's cache but never another tag's, so this restores what
+      # release-cache.yml saved on sonoraremix, and writes only when it runs on that branch itself.
+      # It holds the registry and every target directory: the two ABIs and the host bindgen build.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-            ~/.gradle/caches
-          key: android-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'android/gradle/libs.versions.toml') }}
+          key: android-release
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/sonoraremix' }}
+
+      # Caches the wrapper distribution, the dependencies and the build cache under ~/.gradle, and
+      # gives Gradle the same treatment as cargo: tags read, the default branch writes.
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+          cache-read-only: ${{ github.ref_name != 'sonoraremix' }}
 
       - name: Install system tools and cargo-ndk
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build clang mold pkg-config libasound2-dev
-          cargo install cargo-ndk --locked
+          # rust-cache restores ~/.cargo/bin, so the install only runs on a cold cache.
+          command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked --version 4.1.2
 
+      # The host bindgen build is a third compile of the core, so it uses `profile.bindgen` in
+      # Cargo.toml: unoptimised and without debug info, where `dev` optimises every dependency.
       - name: Build native Rust core and UniFFI bindings
         run: |
           chmod +x scripts/build-android-core.sh
-          ./scripts/build-android-core.sh --release --abis "arm64-v8a armeabi-v7a"
+          ./scripts/build-android-core.sh --release --abis "${{ inputs.abis || 'arm64-v8a armeabi-v7a' }}"
 
       - name: Decode optional signing keystore
         id: keystore
@@ -83,7 +115,7 @@ jobs:
       - name: Derive Android version metadata
         id: version
         run: |
-          RAW="${{ github.event.inputs.version || github.ref_name }}"
+          RAW="${{ inputs.version || github.ref_name }}"
           CLEAN="${RAW#android-v}"
           if [[ -z "$CLEAN" || "$CLEAN" == "refs/"* || "$CLEAN" == "sonoraremix" ]]; then
             CLEAN="0.1.0-dev"
@@ -121,6 +153,7 @@ jobs:
           echo "sha_path=dist/${APK_NAME}.sha256" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK workflow artifact
+        if: github.event_name != 'workflow_call'
         uses: actions/upload-artifact@v4
         with:
           name: sonora-remix-android-${{ steps.version.outputs.name }}
@@ -129,7 +162,7 @@ jobs:
             ${{ steps.package.outputs.sha_path }}
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/android-v')
+        if: startsWith(github.ref, 'refs/tags/android-v') && (github.event_name != 'workflow_call' || inputs.publish == true)
         uses: softprops/action-gh-release@v2
         with:
           name: Sonora Remix Android ${{ steps.version.outputs.name }}

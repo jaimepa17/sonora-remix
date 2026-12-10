@@ -194,6 +194,8 @@ cd android && ./gradlew assembleDebug testDebugUnitTest
 
 To publish an Android-only GitHub Release, push a tag matching `android-v*` (for example `android-v0.1.0`), which triggers [`.github/workflows/android-release.yml`](.github/workflows/android-release.yml).
 
+Both release workflows also run on `sonoraremix` through [`.github/workflows/release-cache.yml`](.github/workflows/release-cache.yml), which saves the cargo target directories and the Gradle caches that the next tag restores. A tag can read the default branch's caches but never another tag's, so building only on tags would start every release cold.
+
 ### Checks
 
 ```sh
