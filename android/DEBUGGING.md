@@ -157,6 +157,13 @@ android profiler heapdump --device emulator-5554
 
 ## Findings
 
+### 0. Emulator network baseline
+
+- The x86_64 Rust helper run as the emulator shell user resolves
+  `accounts.spotify.com` to eight addresses and opens TCP 443 successfully.
+- `ping` resolves too; ICMP is dropped, so use the helper/TCP for network checks.
+- This is the control case for the app-UID tests.
+
 ### 1. Spotify is blocked on the university Wi-Fi
 
 - On `WIFI/UNANLEON`, Chrome opens `accounts.spotify.com` and gets
@@ -251,6 +258,7 @@ Rules for this work:
 - [x] Create the `android/debug-session` branch and document the setup/findings.
 - [x] Install `libclang` (pip wheel) and start the native core build for `x86_64` and `arm64-v8a`.
 - [x] Start `medium_phone`, verify boot (`emulator-5554`, API 36, x86_64).
+- [x] Confirm emulator network baseline with the x86_64 Rust helper (DNS + TCP 443).
 - [ ] Build/install the debug APK on the emulator and confirm the core loads.
 - [ ] Reproduce the Rust DNS failure on the emulator; test `run-as ping` and a Rust DNS helper as
       the app UID.
