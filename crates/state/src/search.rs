@@ -730,13 +730,10 @@ impl Search {
                     albums,
                     playlists,
                     artists,
-                } = found;
+                } = logic::routing::stamp_found(found, &source);
                 match tracks {
-                    Ok(mut tracks) => {
+                    Ok(tracks) => {
                         let found = tracks.len();
-                        for track in &mut tracks {
-                            track.meta.edit(|meta| meta.source = Some(source.clone()));
-                        }
                         log::debug!("search: {name} answered {found} songs");
                         catalog.tracks.extend(tracks);
                     }

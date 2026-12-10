@@ -46,6 +46,11 @@ pub fn preconfigure(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     }
 }
 
+/// The shared `rustls` client configuration backed by the platform certificate verifier.
+pub fn client_config() -> Option<ClientConfig> {
+    CONFIG.clone()
+}
+
 impl Roots {
     fn verifier(&self) -> Result<&Verifier, rustls::Error> {
         self.verifier

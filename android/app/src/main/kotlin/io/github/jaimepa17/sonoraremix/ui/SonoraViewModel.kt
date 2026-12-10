@@ -1,0 +1,729 @@
+package io.github.jaimepa17.sonoraremix.ui
+
+import android.app.Application
+import android.content.ComponentName
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import io.github.jaimepa17.sonoraremix.core.SonoraCoreHolder
+import io.github.jaimepa17.sonoraremix.core.readableCoreMessage
+import io.github.jaimepa17.sonoraremix.local.SafLibraryImporter
+import io.github.jaimepa17.sonoraremix.playback.SonoraMediaService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.guava.await
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import uniffi.sonora_android_core.AlbumDetailDto
+import uniffi.sonora_android_core.AlbumDto
+import uniffi.sonora_android_core.ArtistDetailDto
+import uniffi.sonora_android_core.ArtistDto
+import uniffi.sonora_android_core.AuthState
+import uniffi.sonora_android_core.HubSectionDto
+import uniffi.sonora_android_core.LyricsDto
+import uniffi.sonora_android_core.PlaybackSnapshot
+import uniffi.sonora_android_core.PlaybackStatus
+import uniffi.sonora_android_core.PlaylistDetailDto
+import uniffi.sonora_android_core.PlaylistDto
+import uniffi.sonora_android_core.ProviderStatus
+import uniffi.sonora_android_core.SafRootDto
+import uniffi.sonora_android_core.SafTrackInput
+import uniffi.sonora_android_core.SearchResultDto
+import uniffi.sonora_android_core.SourceKind
+import uniffi.sonora_android_core.TrackDto
+
+enum class AppDestination(val label: String) {
+    HUB("Inicio"),
+    SEARCH("Buscar"),
+    LIBRARY("Biblioteca"),
+    SETTINGS("Ajustes"),
+}
+
+enum class LibraryTab(val label: String) {
+    SONGS("Canciones"),
+    ALBUMS("Álbumes"),
+    ARTISTS("Artistas"),
+    PLAYLISTS("Playlists"),
+    MIXED("Mixtas"),
+}
+
+sealed interface DetailDestination {
+    data class Album(val source: SourceKind, val id: String) : DetailDestination
+    data class Artist(val source: SourceKind, val id: String) : DetailDestination
+    data class Playlist(
+        val source: SourceKind,
+        val id: String,
+        val mixed: Boolean,
+    ) : DetailDestination
+}
+
+sealed interface DetailUiState {
+    data object Loading : DetailUiState
+    data class Album(val detail: AlbumDetailDto) : DetailUiState
+    data class Artist(val detail: ArtistDetailDto) : DetailUiState
+    data class Playlist(val detail: PlaylistDetailDto) : DetailUiState
+    data class Error(val message: String) : DetailUiState
+}
+
+/**
+ * Shared Compose ViewModel coordinating UI navigation, provider authentication, SAF folder/file
+ * imports, mixed playlists, lyrics lookups, and playback commands against [SonoraCoreHolder]
+ * and [SonoraMediaService].
+ */
+class SonoraViewModel(application: Application) : AndroidViewModel(application) {
+    val playback: StateFlow<PlaybackSnapshot> = SonoraCoreHolder.playback
+    val providers: StateFlow<List<ProviderStatus>> = SonoraCoreHolder.providers
+
+    private val _displayPositionMs = MutableStateFlow(0L)
+    val displayPositionMs: StateFlow<Long> = _displayPositionMs.asStateFlow()
+
+    private val _selectedDestination = MutableStateFlow(AppDestination.HUB)
+    val selectedDestination: StateFlow<AppDestination> = _selectedDestination.asStateFlow()
+
+    private val _hubSections = MutableStateFlow<List<HubSectionDto>>(emptyList())
+    val hubSections: StateFlow<List<HubSectionDto>> = _hubSections.asStateFlow()
+
+    private val _recentPlays = MutableStateFlow<List<TrackDto>>(emptyList())
+    val recentPlays: StateFlow<List<TrackDto>> = _recentPlays.asStateFlow()
+
+    private val _hubLoading = MutableStateFlow(false)
+    val hubLoading: StateFlow<Boolean> = _hubLoading.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _searchFilter = MutableStateFlow<SourceKind?>(null)
+    val searchFilter: StateFlow<SourceKind?> = _searchFilter.asStateFlow()
+
+    private val _searchResult = MutableStateFlow<SearchResultDto?>(null)
+    val searchResult: StateFlow<SearchResultDto?> = _searchResult.asStateFlow()
+
+    private val _searchLoading = MutableStateFlow(false)
+    val searchLoading: StateFlow<Boolean> = _searchLoading.asStateFlow()
+
+    private val _librarySource = MutableStateFlow(SourceKind.LOCAL)
+    val librarySource: StateFlow<SourceKind> = _librarySource.asStateFlow()
+
+    private val _libraryTab = MutableStateFlow(LibraryTab.SONGS)
+    val libraryTab: StateFlow<LibraryTab> = _libraryTab.asStateFlow()
+
+    private val _libraryTracks = MutableStateFlow<List<TrackDto>>(emptyList())
+    val libraryTracks: StateFlow<List<TrackDto>> = _libraryTracks.asStateFlow()
+
+    private val _libraryAlbums = MutableStateFlow<List<AlbumDto>>(emptyList())
+    val libraryAlbums: StateFlow<List<AlbumDto>> = _libraryAlbums.asStateFlow()
+
+    private val _libraryArtists = MutableStateFlow<List<ArtistDto>>(emptyList())
+    val libraryArtists: StateFlow<List<ArtistDto>> = _libraryArtists.asStateFlow()
+
+    private val _libraryPlaylists = MutableStateFlow<List<PlaylistDto>>(emptyList())
+    val libraryPlaylists: StateFlow<List<PlaylistDto>> = _libraryPlaylists.asStateFlow()
+
+    private val _mixedPlaylists = MutableStateFlow<List<PlaylistDto>>(emptyList())
+    val mixedPlaylists: StateFlow<List<PlaylistDto>> = _mixedPlaylists.asStateFlow()
+
+    private val _safRoots = MutableStateFlow<List<SafRootDto>>(emptyList())
+    val safRoots: StateFlow<List<SafRootDto>> = _safRoots.asStateFlow()
+
+    private val _libraryLoading = MutableStateFlow(false)
+    val libraryLoading: StateFlow<Boolean> = _libraryLoading.asStateFlow()
+
+    private val _detailStack = MutableStateFlow<List<DetailDestination>>(emptyList())
+    val detailStack: StateFlow<List<DetailDestination>> = _detailStack.asStateFlow()
+
+    private val _detailState = MutableStateFlow<DetailUiState?>(null)
+    val detailState: StateFlow<DetailUiState?> = _detailState.asStateFlow()
+
+    private val _lyrics = MutableStateFlow<LyricsDto?>(null)
+    val lyrics: StateFlow<LyricsDto?> = _lyrics.asStateFlow()
+
+    private val _lyricsLoading = MutableStateFlow(false)
+    val lyricsLoading: StateFlow<Boolean> = _lyricsLoading.asStateFlow()
+
+    private val _showYouTubeLogin = MutableStateFlow(false)
+    val showYouTubeLogin: StateFlow<Boolean> = _showYouTubeLogin.asStateFlow()
+
+    private val _pendingAddTrack = MutableStateFlow<TrackDto?>(null)
+    val pendingAddTrack: StateFlow<TrackDto?> = _pendingAddTrack.asStateFlow()
+
+    private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
+
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var lyricsJob: Job? = null
+    private var detailJob: Job? = null
+    private var searchJob: Job? = null
+
+    init {
+        SonoraCoreHolder.initialize(application)
+        connectMediaController()
+        refreshAll()
+
+        viewModelScope.launch {
+            SonoraCoreHolder.toastEvents.collect { msg ->
+                _snackbarMessages.tryEmit(msg)
+            }
+        }
+
+        viewModelScope.launch {
+            SonoraCoreHolder.sessionReadyEvents.collect {
+                refreshAll()
+            }
+        }
+
+        viewModelScope.launch {
+            SonoraCoreHolder.providers
+                .map { list ->
+                    list.filter { it.authState == AuthState.SIGNED_IN }.map { it.source }.toSet()
+                }
+                .distinctUntilChanged()
+                .collect {
+                    refreshHub()
+                    refreshLibrary()
+                }
+        }
+
+        viewModelScope.launch {
+            SonoraCoreHolder.playback.collect { snap ->
+                _displayPositionMs.value = snap.positionMs.toLong().coerceAtLeast(0L)
+            }
+        }
+
+        viewModelScope.launch {
+            var lastTickAt = System.currentTimeMillis()
+            while (isActive) {
+                delay(250L)
+                val now = System.currentTimeMillis()
+                val elapsed = (now - lastTickAt).coerceIn(0L, 1000L)
+                lastTickAt = now
+                val snap = SonoraCoreHolder.playback.value
+                if (snap.status == PlaybackStatus.PLAYING) {
+                    val dur = snap.durationMs.toLong()
+                    val next = _displayPositionMs.value + elapsed
+                    _displayPositionMs.value = if (dur > 0L) next.coerceAtMost(dur) else next
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            SonoraCoreHolder.playback
+                .map { it.currentTrack }
+                .distinctUntilChanged { old, new ->
+                    old?.source == new?.source && old?.id == new?.id
+                }
+                .collect { track ->
+                    loadLyricsFor(track)
+                    if (track != null) {
+                        refreshRecentPlays()
+                    }
+                }
+        }
+    }
+
+    override fun onCleared() {
+        controllerFuture?.let { future ->
+            runCatching { MediaController.releaseFuture(future) }
+        }
+        controllerFuture = null
+        super.onCleared()
+    }
+
+    private fun connectMediaController() {
+        if (controllerFuture != null) return
+        val app = getApplication<Application>()
+        val token = SessionToken(app, ComponentName(app, SonoraMediaService::class.java))
+        val future = MediaController.Builder(app, token).buildAsync()
+        controllerFuture = future
+        viewModelScope.launch {
+            runCatching { future.await() }
+        }
+    }
+
+    fun selectDestination(destination: AppDestination) {
+        _selectedDestination.value = destination
+        _detailStack.value = emptyList()
+        _detailState.value = null
+    }
+
+    fun refreshAll() {
+        refreshHub()
+        refreshLibrary()
+        refreshMixedAndSaf()
+        refreshRecentPlays()
+    }
+
+    fun refreshHub() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _hubLoading.value = true
+            runCatching { SonoraCoreHolder.core().loadHub() }
+                .onSuccess { _hubSections.value = it }
+                .onFailure { _snackbarMessages.tryEmit(it.readableCoreMessage()) }
+            _hubLoading.value = false
+        }
+    }
+
+    fun refreshRecentPlays() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { SonoraCoreHolder.core().recentPlays(20u) }
+                .onSuccess { _recentPlays.value = it }
+        }
+    }
+
+    fun updateSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun setSearchFilter(source: SourceKind?) {
+        _searchFilter.value = source
+        if (_searchQuery.value.isNotBlank()) {
+            submitSearch()
+        }
+    }
+
+    fun submitSearch() {
+        val query = _searchQuery.value.trim()
+        if (query.isEmpty()) {
+            _searchResult.value = null
+            return
+        }
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch(Dispatchers.IO) {
+            _searchLoading.value = true
+            runCatching { SonoraCoreHolder.core().search(query, _searchFilter.value) }
+                .onSuccess { _searchResult.value = it }
+                .onFailure { _snackbarMessages.tryEmit(it.readableCoreMessage()) }
+            _searchLoading.value = false
+        }
+    }
+
+    fun selectLibrarySource(source: SourceKind) {
+        _librarySource.value = source
+        refreshLibrary()
+    }
+
+    fun selectLibraryTab(tab: LibraryTab) {
+        _libraryTab.value = tab
+    }
+
+    fun refreshLibrary() {
+        val source = _librarySource.value
+        viewModelScope.launch(Dispatchers.IO) {
+            _libraryLoading.value = true
+            val core = SonoraCoreHolder.core()
+            runCatching { core.libraryTracks(source) }
+                .onSuccess { _libraryTracks.value = it }
+                .onFailure { _libraryTracks.value = emptyList() }
+            runCatching { core.libraryAlbums(source) }
+                .onSuccess { _libraryAlbums.value = it }
+                .onFailure { _libraryAlbums.value = emptyList() }
+            runCatching { core.libraryArtists(source) }
+                .onSuccess { _libraryArtists.value = it }
+                .onFailure { _libraryArtists.value = emptyList() }
+            runCatching { core.libraryPlaylists(source) }
+                .onSuccess { _libraryPlaylists.value = it }
+                .onFailure { _libraryPlaylists.value = emptyList() }
+            refreshMixedAndSafInternal(core)
+            _libraryLoading.value = false
+        }
+    }
+
+    fun refreshMixedAndSaf() {
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshMixedAndSafInternal(SonoraCoreHolder.core())
+        }
+    }
+
+    private fun refreshMixedAndSafInternal(core: uniffi.sonora_android_core.SonoraCore) {
+        runCatching { core.listMixedPlaylists() }
+            .onSuccess { _mixedPlaylists.value = it }
+        runCatching { core.listSafRoots() }
+            .onSuccess { _safRoots.value = it }
+    }
+
+    fun openAlbum(source: SourceKind, id: String) {
+        pushDetail(DetailDestination.Album(source, id))
+    }
+
+    fun openArtist(source: SourceKind, id: String) {
+        pushDetail(DetailDestination.Artist(source, id))
+    }
+
+    fun openPlaylist(source: SourceKind, id: String, mixed: Boolean = false) {
+        pushDetail(DetailDestination.Playlist(source, id, mixed))
+    }
+
+    fun popDetail(): Boolean {
+        val stack = _detailStack.value
+        if (stack.isEmpty()) return false
+        val popped = stack.dropLast(1)
+        _detailStack.value = popped
+        val top = popped.lastOrNull()
+        if (top == null) {
+            _detailState.value = null
+        } else {
+            loadDetail(top)
+        }
+        return true
+    }
+
+    private fun pushDetail(dest: DetailDestination) {
+        _detailStack.value = _detailStack.value + dest
+        loadDetail(dest)
+    }
+
+    private fun loadDetail(dest: DetailDestination) {
+        detailJob?.cancel()
+        detailJob = viewModelScope.launch(Dispatchers.IO) {
+            _detailState.value = DetailUiState.Loading
+            val core = SonoraCoreHolder.core()
+            val result = runCatching {
+                when (dest) {
+                    is DetailDestination.Album ->
+                        DetailUiState.Album(core.albumDetail(dest.source, dest.id))
+
+                    is DetailDestination.Artist ->
+                        DetailUiState.Artist(core.artistDetail(dest.source, dest.id))
+
+                    is DetailDestination.Playlist ->
+                        DetailUiState.Playlist(core.playlistDetail(dest.source, dest.id))
+                }
+            }
+            _detailState.value = result.getOrElse { error ->
+                DetailUiState.Error(error.readableCoreMessage())
+            }
+        }
+    }
+
+    fun playTracks(tracks: List<TrackDto>, startIndex: Int) {
+        if (tracks.isEmpty()) return
+        connectMediaController()
+        val safeIndex = startIndex.coerceIn(0, tracks.lastIndex).toUInt()
+        viewModelScope.launch(Dispatchers.IO) {
+            SonoraCoreHolder.core().playTracks(tracks, safeIndex)
+        }
+    }
+
+    fun enqueueNext(track: TrackDto) {
+        viewModelScope.launch(Dispatchers.IO) {
+            SonoraCoreHolder.core().enqueueNext(track)
+            _snackbarMessages.tryEmit("Se reproducirá después: ${track.title}")
+        }
+    }
+
+    fun enqueueTail(track: TrackDto) {
+        viewModelScope.launch(Dispatchers.IO) {
+            SonoraCoreHolder.core().enqueueTail(track)
+            _snackbarMessages.tryEmit("Añadida a la cola: ${track.title}")
+        }
+    }
+
+    fun jumpToQueueIndex(index: Int) {
+        if (index < 0) return
+        viewModelScope.launch(Dispatchers.IO) {
+            SonoraCoreHolder.core().jumpToQueueIndex(index.toUInt())
+        }
+    }
+
+    fun removeQueueIndex(index: Int) {
+        if (index < 0) return
+        viewModelScope.launch(Dispatchers.IO) {
+            SonoraCoreHolder.core().removeQueueIndex(index.toUInt())
+        }
+    }
+
+    fun togglePlayPause() {
+        connectMediaController()
+        viewModelScope.launch(Dispatchers.IO) {
+            SonoraCoreHolder.core().togglePlayPause()
+        }
+    }
+
+    fun nextTrack() {
+        viewModelScope.launch(Dispatchers.IO) {
+            SonoraCoreHolder.core().nextTrack()
+        }
+    }
+
+    fun previousTrack() {
+        viewModelScope.launch(Dispatchers.IO) {
+            SonoraCoreHolder.core().previousTrack()
+        }
+    }
+
+    fun seekTo(positionMs: Long) {
+        val clamped = positionMs.coerceAtLeast(0L)
+        _displayPositionMs.value = clamped
+        viewModelScope.launch(Dispatchers.IO) {
+            SonoraCoreHolder.core().seekTo(clamped.toULong())
+        }
+    }
+
+    fun toggleShuffle() {
+        val next = !playback.value.shuffle
+        viewModelScope.launch(Dispatchers.IO) {
+            SonoraCoreHolder.core().setShuffle(next)
+        }
+    }
+
+    fun cycleRepeat() {
+        viewModelScope.launch(Dispatchers.IO) {
+            SonoraCoreHolder.core().cycleRepeat()
+        }
+    }
+
+    fun setNormalization(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            SonoraCoreHolder.core().setNormalization(enabled)
+        }
+    }
+
+    fun setEqualizer(enabled: Boolean, bandsDb: List<Float>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            SonoraCoreHolder.core().setEqualizer(enabled, bandsDb)
+        }
+    }
+
+    fun djNextSection() {
+        viewModelScope.launch(Dispatchers.IO) {
+            SonoraCoreHolder.core().djNextSection()
+        }
+    }
+
+    fun signInSpotify() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { SonoraCoreHolder.core().signInSpotify() }
+                .onSuccess {
+                    _snackbarMessages.tryEmit("Spotify conectado")
+                    refreshHub()
+                    refreshLibrary()
+                }
+                .onFailure { _snackbarMessages.tryEmit(it.readableCoreMessage()) }
+        }
+    }
+
+    fun cancelSpotifySignIn() {
+        viewModelScope.launch(Dispatchers.IO) {
+            SonoraCoreHolder.core().cancelSpotifySignIn()
+        }
+    }
+
+    fun openYouTubeSignIn() {
+        _showYouTubeLogin.value = true
+    }
+
+    fun dismissYouTubeSignIn() {
+        _showYouTubeLogin.value = false
+    }
+
+    fun submitYouTubeCookies(cookies: String) {
+        _showYouTubeLogin.value = false
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { SonoraCoreHolder.core().signInYoutubeCookies(cookies) }
+                .onSuccess {
+                    _snackbarMessages.tryEmit("YouTube Music conectado")
+                    refreshHub()
+                    refreshLibrary()
+                }
+                .onFailure { _snackbarMessages.tryEmit(it.readableCoreMessage()) }
+        }
+    }
+
+    fun signOut(source: SourceKind) {
+        viewModelScope.launch(Dispatchers.IO) {
+            SonoraCoreHolder.core().signOut(source)
+            refreshHub()
+            refreshLibrary()
+        }
+    }
+
+    fun importSafTree(treeUri: Uri) {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val batch = SafLibraryImporter.importTree(app, treeUri)
+                val inputs = batch.tracks.map { track ->
+                    SafTrackInput(
+                        uri = track.uri,
+                        rootUri = track.rootUri,
+                        title = track.title,
+                        artist = track.artist,
+                        album = track.album,
+                        durationMs = track.durationMs.coerceAtLeast(0L).toULong(),
+                        trackNumber = track.trackNumber?.toUInt(),
+                        coverPath = track.coverPath,
+                    )
+                }
+                SonoraCoreHolder.core().importSafTracks(batch.rootUri, batch.rootLabel, inputs)
+            }.onSuccess { imported ->
+                _snackbarMessages.tryEmit("Importadas $imported canciones locales")
+                refreshHub()
+                refreshLibrary()
+            }.onFailure { _snackbarMessages.tryEmit(it.readableCoreMessage()) }
+        }
+    }
+
+    fun importSafDocuments(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val batch = SafLibraryImporter.importDocuments(app, uris)
+                val inputs = batch.tracks.map { track ->
+                    SafTrackInput(
+                        uri = track.uri,
+                        rootUri = track.rootUri,
+                        title = track.title,
+                        artist = track.artist,
+                        album = track.album,
+                        durationMs = track.durationMs.coerceAtLeast(0L).toULong(),
+                        trackNumber = track.trackNumber?.toUInt(),
+                        coverPath = track.coverPath,
+                    )
+                }
+                SonoraCoreHolder.core().importSafTracks(batch.rootUri, batch.rootLabel, inputs)
+            }.onSuccess { imported ->
+                _snackbarMessages.tryEmit("Importadas $imported canciones seleccionadas")
+                refreshHub()
+                refreshLibrary()
+            }.onFailure { _snackbarMessages.tryEmit(it.readableCoreMessage()) }
+        }
+    }
+
+    fun removeSafRoot(rootUri: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { SonoraCoreHolder.core().removeSafRoot(rootUri) }
+                .onSuccess {
+                    _snackbarMessages.tryEmit("Carpeta local eliminada")
+                    refreshHub()
+                    refreshLibrary()
+                }
+                .onFailure { _snackbarMessages.tryEmit(it.readableCoreMessage()) }
+        }
+    }
+
+    fun requestAddToMixedPlaylist(track: TrackDto) {
+        _pendingAddTrack.value = track
+        refreshMixedAndSaf()
+    }
+
+    fun dismissAddToMixedPlaylist() {
+        _pendingAddTrack.value = null
+    }
+
+    fun createMixedPlaylist(name: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { SonoraCoreHolder.core().createMixedPlaylist(name) }
+                .onSuccess { created ->
+                    _snackbarMessages.tryEmit("Playlist \"${created.name}\" creada")
+                    refreshLibrary()
+                    refreshHub()
+                }
+                .onFailure { _snackbarMessages.tryEmit(it.readableCoreMessage()) }
+        }
+    }
+
+    fun renameMixedPlaylist(id: String, name: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { SonoraCoreHolder.core().renameMixedPlaylist(id, name) }
+                .onSuccess {
+                    refreshLibrary()
+                    refreshHub()
+                    val top = _detailStack.value.lastOrNull()
+                    if (top is DetailDestination.Playlist && top.id == id) {
+                        loadDetail(top)
+                    }
+                }
+                .onFailure { _snackbarMessages.tryEmit(it.readableCoreMessage()) }
+        }
+    }
+
+    fun deleteMixedPlaylist(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { SonoraCoreHolder.core().deleteMixedPlaylist(id) }
+                .onSuccess {
+                    _snackbarMessages.tryEmit("Playlist eliminada")
+                    val top = _detailStack.value.lastOrNull()
+                    if (top is DetailDestination.Playlist && top.id == id) {
+                        popDetail()
+                    }
+                    refreshLibrary()
+                    refreshHub()
+                }
+                .onFailure { _snackbarMessages.tryEmit(it.readableCoreMessage()) }
+        }
+    }
+
+    fun addTrackToMixedPlaylist(playlistId: String, track: TrackDto) {
+        _pendingAddTrack.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                SonoraCoreHolder.core().addTracksToMixedPlaylist(playlistId, listOf(track))
+            }.onSuccess {
+                _snackbarMessages.tryEmit("Añadida \"${track.title}\" a la playlist")
+                refreshLibrary()
+                refreshHub()
+                val top = _detailStack.value.lastOrNull()
+                if (top is DetailDestination.Playlist && top.id == playlistId) {
+                    loadDetail(top)
+                }
+            }.onFailure { _snackbarMessages.tryEmit(it.readableCoreMessage()) }
+        }
+    }
+
+    fun createMixedPlaylistAndAdd(name: String, track: TrackDto) {
+        _pendingAddTrack.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val core = SonoraCoreHolder.core()
+                val created = core.createMixedPlaylist(name)
+                core.addTracksToMixedPlaylist(created.id, listOf(track))
+                created
+            }.onSuccess { created ->
+                _snackbarMessages.tryEmit("Añadida a \"${created.name}\"")
+                refreshLibrary()
+                refreshHub()
+            }.onFailure { _snackbarMessages.tryEmit(it.readableCoreMessage()) }
+        }
+    }
+
+    fun removeTrackFromMixedPlaylist(playlistId: String, track: TrackDto) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                SonoraCoreHolder.core()
+                    .removeTrackFromMixedPlaylist(playlistId, track.source, track.id)
+            }.onSuccess {
+                refreshLibrary()
+                val top = _detailStack.value.lastOrNull()
+                if (top is DetailDestination.Playlist && top.id == playlistId) {
+                    loadDetail(top)
+                }
+            }.onFailure { _snackbarMessages.tryEmit(it.readableCoreMessage()) }
+        }
+    }
+
+    private fun loadLyricsFor(track: TrackDto?) {
+        lyricsJob?.cancel()
+        if (track == null) {
+            _lyrics.value = null
+            _lyricsLoading.value = false
+            return
+        }
+        lyricsJob = viewModelScope.launch(Dispatchers.IO) {
+            _lyricsLoading.value = true
+            _lyrics.value = runCatching { SonoraCoreHolder.core().loadLyrics(track) }.getOrNull()
+            _lyricsLoading.value = false
+        }
+    }
+}

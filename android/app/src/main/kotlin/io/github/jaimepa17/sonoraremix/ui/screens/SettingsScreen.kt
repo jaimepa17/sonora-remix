@@ -1,0 +1,383 @@
+package io.github.jaimepa17.sonoraremix.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import io.github.jaimepa17.sonoraremix.BuildConfig
+import io.github.jaimepa17.sonoraremix.ui.components.SourceBadge
+import io.github.jaimepa17.sonoraremix.ui.format.PlaybackFormatters
+import uniffi.sonora_android_core.AuthState
+import uniffi.sonora_android_core.PlaybackSnapshot
+import uniffi.sonora_android_core.ProviderStatus
+import uniffi.sonora_android_core.SafRootDto
+import uniffi.sonora_android_core.SourceKind
+
+/**
+ * Settings screen managing provider authentication (Spotify PKCE, YouTube Music WebView cookies),
+ * SAF local folder imports, audio DSP (normalization + 10-band EQ), and engine info.
+ */
+@Composable
+fun SettingsScreen(
+    providers: List<ProviderStatus>,
+    safRoots: List<SafRootDto>,
+    snapshot: PlaybackSnapshot,
+    onSignInSpotify: () -> Unit,
+    onCancelSpotify: () -> Unit,
+    onOpenYouTubeSignIn: () -> Unit,
+    onSignOut: (SourceKind) -> Unit,
+    onPickSafFolder: () -> Unit,
+    onPickSafFiles: () -> Unit,
+    onRemoveSafRoot: (String) -> Unit,
+    onSetNormalization: (Boolean) -> Unit,
+    onSetEqualizer: (Boolean, List<Float>) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val eqDraft = remember { mutableStateListOf<Float>().apply { repeat(10) { add(0f) } } }
+
+    LaunchedEffect(snapshot.eqBandsDb) {
+        for (i in 0 until 10) {
+            eqDraft[i] = snapshot.eqBandsDb.getOrElse(i) { 0f }
+        }
+    }
+
+    val spotify = providers.firstOrNull { it.source == SourceKind.SPOTIFY }
+    val youtube = providers.firstOrNull { it.source == SourceKind.YOU_TUBE }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item {
+            Text(
+                text = "Ajustes",
+                style = MaterialTheme.typography.headlineSmall,
+            )
+        }
+
+        item {
+            Text("Cuentas de streaming", style = MaterialTheme.typography.titleMedium)
+        }
+
+        item {
+            ProviderCard(
+                source = SourceKind.SPOTIFY,
+                title = "Spotify",
+                status = spotify,
+                connectLabel = "Conectar con Spotify",
+                onConnect = onSignInSpotify,
+                onCancel = onCancelSpotify,
+                onDisconnect = { onSignOut(SourceKind.SPOTIFY) },
+            )
+        }
+
+        item {
+            ProviderCard(
+                source = SourceKind.YOU_TUBE,
+                title = "YouTube Music",
+                status = youtube,
+                connectLabel = "Iniciar sesión en YouTube Music",
+                onConnect = onOpenYouTubeSignIn,
+                onCancel = null,
+                onDisconnect = { onSignOut(SourceKind.YOU_TUBE) },
+            )
+        }
+
+        item {
+            Text("Música local (Storage Access Framework)", style = MaterialTheme.typography.titleMedium)
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "Sonora Remix nunca escanea tu almacenamiento automáticamente. Elige solo las carpetas o archivos que quieras indexar.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = onPickSafFolder) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text(" Añadir carpeta", modifier = Modifier.padding(start = 6.dp))
+                        }
+                        OutlinedButton(onClick = onPickSafFiles) {
+                            Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text(" Archivos", modifier = Modifier.padding(start = 6.dp))
+                        }
+                    }
+
+                    if (safRoots.isNotEmpty()) {
+                        HorizontalDivider()
+                        for (root in safRoots) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(root.label, style = MaterialTheme.typography.bodyLarge)
+                                    Text(
+                                        "${root.trackCount} pistas indexadas",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                IconButton(onClick = { onRemoveSafRoot(root.uri) }) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = "Eliminar ${root.label}")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Text("Motor de sonido (Rust AAudio + DSP)", style = MaterialTheme.typography.titleMedium)
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Normalización de volumen", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "Equilibra la ganancia entre canciones y fuentes",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = snapshot.normalized,
+                            onCheckedChange = onSetNormalization,
+                        )
+                    }
+
+                    HorizontalDivider()
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Rounded.Equalizer, contentDescription = null)
+                            Text("Ecualizador de 10 bandas", style = MaterialTheme.typography.bodyLarge)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = {
+                                    for (i in 0 until 10) {
+                                        eqDraft[i] = 0f
+                                    }
+                                    onSetEqualizer(snapshot.eqEnabled, List(10) { 0f })
+                                },
+                            ) {
+                                Text("Reset")
+                            }
+                            Switch(
+                                checked = snapshot.eqEnabled,
+                                onCheckedChange = { enabled ->
+                                    onSetEqualizer(enabled, eqDraft.toList())
+                                },
+                            )
+                        }
+                    }
+
+                    for (band in 0 until 10) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = PlaybackFormatters.eqBandLabel(band),
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.width(48.dp),
+                            )
+                            Slider(
+                                value = eqDraft[band],
+                                onValueChange = { eqDraft[band] = it },
+                                onValueChangeFinished = {
+                                    onSetEqualizer(snapshot.eqEnabled, eqDraft.toList())
+                                },
+                                valueRange = -12f..12f,
+                                enabled = snapshot.eqEnabled,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = PlaybackFormatters.formatDecibels(eqDraft[band]),
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.width(56.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "Sonora Remix Android v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        text = "Motor Rust (engine/sound/cpal AAudio) integrado con Android Media3 MediaLibraryService.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        item { Spacer(modifier = Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun ProviderCard(
+    source: SourceKind,
+    title: String,
+    status: ProviderStatus?,
+    connectLabel: String,
+    onConnect: () -> Unit,
+    onCancel: (() -> Unit)?,
+    onDisconnect: () -> Unit,
+) {
+    val authState = status?.authState ?: AuthState.SIGNED_OUT
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(title, style = MaterialTheme.typography.titleMedium)
+                    SourceBadge(source = source)
+                }
+                Text(
+                    text = when (authState) {
+                        AuthState.SIGNED_IN -> status?.displayName ?: "Conectado"
+                        AuthState.SIGNING_IN -> "Iniciando sesión…"
+                        AuthState.ERROR -> "Error"
+                        AuthState.SIGNED_OUT -> "Desconectado"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (authState == AuthState.ERROR) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+
+            status?.error?.takeIf { it.isNotBlank() }?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                when (authState) {
+                    AuthState.SIGNED_IN -> {
+                        OutlinedButton(onClick = onDisconnect) {
+                            Text("Cerrar sesión")
+                        }
+                    }
+
+                    AuthState.SIGNING_IN -> {
+                        if (onCancel != null) {
+                            OutlinedButton(onClick = onCancel) {
+                                Text("Cancelar")
+                            }
+                        }
+                    }
+
+                    AuthState.SIGNED_OUT,
+                    AuthState.ERROR -> {
+                        Button(onClick = onConnect) {
+                            Text(connectLabel)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

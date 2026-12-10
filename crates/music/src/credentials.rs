@@ -32,9 +32,7 @@ static TAKEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Sonora's cache root, `$XDG_CACHE_HOME/sonora`, falling back to the temp dir. It holds only
 /// what Sonora can fetch again, since cleaners and the system are free to empty it.
 pub fn root() -> PathBuf {
-    dirs::cache_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join(brand::DIR)
+    brand::cache_dir()
 }
 
 /// A provider's own accounts folder, named by its slug, under `$XDG_DATA_HOME/sonora/accounts`.
@@ -91,7 +89,7 @@ pub fn fresh(kind: &str) -> &'static str {
 /// crash leaves either the old sign-in or the new one and never half of either. It fails when
 /// the system names no data folder, rather than leaving credentials in the shared temp dir.
 pub fn write(path: &Path, contents: &[u8]) -> Result<()> {
-    let private = dirs::data_local_dir().context("cannot find a private folder for credentials")?;
+    let private = brand::private_root().context("cannot find a private folder for credentials")?;
     if !path.starts_with(&private) {
         anyhow::bail!(
             "cannot store credentials outside {}: {}",
@@ -144,10 +142,7 @@ pub fn remove(path: &Path) {
 /// The folder that holds every provider's accounts folder. It falls back to the temp dir like
 /// the cache root, and [`write`] refuses to store anything under that fallback.
 fn accounts() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join(brand::DIR)
-        .join("accounts")
+    brand::data_dir_or_temp().join("accounts")
 }
 
 /// Moves every file in [`MOVED`] from the cache folder into the accounts folder. A file already

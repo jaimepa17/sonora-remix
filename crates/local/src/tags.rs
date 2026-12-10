@@ -65,6 +65,17 @@ pub fn tagged(path: &Path) -> Option<TaggedFile> {
         .ok()
 }
 
+/// A file's tags and properties read from an already-opened file handle, guessing the format
+/// from its header bytes.
+pub fn tagged_file(file: File) -> Option<TaggedFile> {
+    Probe::new(std::io::BufReader::new(file))
+        .options(ParseOptions::new().read_cover_art(false))
+        .guess_file_type()
+        .ok()?
+        .read()
+        .ok()
+}
+
 /// How a file is encoded, with the bit depth of a lossless codec or the bit rate of a lossy one.
 /// `None` when the file leaves out the figure its codec is shown with.
 pub fn encoding(tagged: &TaggedFile) -> Option<Encoding> {

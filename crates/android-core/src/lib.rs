@@ -1,0 +1,18 @@
+//! UniFFI and JNI bridge exposing Sonora's multi-source music engine and audio pipeline to Android.
+
+mod android_init;
+pub mod callbacks;
+pub mod models;
+pub mod runtime;
+pub mod saf_store;
+
+uniffi::setup_scaffolding!();
+
+pub use callbacks::{FileOpener, StateListener};
+pub use models::{
+    AlbumDetailDto, AlbumDto, ArtistDetailDto, ArtistDto, ArtistRefDto, AuthState, CoreError,
+    HubItemDto, HubItemKind, HubSectionDto, HubShelfDto, LyricLineDto, LyricsDto, PlaybackSnapshot,
+    PlaybackStatus, PlaylistDetailDto, PlaylistDto, ProviderStatus, RepeatMode, SafRootDto,
+    SafTrackInput, SearchResultDto, SourceKind, TrackDto,
+};
+pub use runtime::SonoraCore;

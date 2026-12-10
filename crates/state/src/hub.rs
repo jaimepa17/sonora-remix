@@ -7,42 +7,11 @@
 use std::sync::Arc;
 
 use gpui::{Context, Entity, Task};
-use music::{
-    Album, Catalog, GenreItem, HomeFeed, ItemId, MusicApi, Playlist, SavedArtist, Shape, Track,
-    TrackSource,
-};
+use logic::hub;
+pub use logic::hub::HubSection;
+use music::{Album, ItemId, MusicApi, Playlist, SavedArtist, Shape, Track, TrackSource};
 
 use crate::{Io, Origin, Outcome, Playback, Session, Toasts, Whence, join};
-
-/// How many cards one shelf of a source's recommendations shows in the hub.
-const SHELF_LIMIT: usize = 20;
-
-/// One row of a source's home feed, reduced to what the hub can play from here: songs, and
-/// playlists it can fetch through that source. Albums and artists wait for source-aware pages.
-pub struct HubShelf {
-    /// The shelf's title, a Fluent key or the provider's own words.
-    pub title: String,
-    pub tracks: Vec<Track>,
-    pub playlists: Vec<Playlist>,
-}
-
-/// One source's rows, read once when the page opens.
-pub struct HubSection {
-    pub source: TrackSource,
-    pub name: String,
-    pub playlists: Vec<Playlist>,
-    pub tracks: Vec<Track>,
-    pub albums: Vec<Album>,
-    pub artists: Vec<SavedArtist>,
-    /// The source's home feed, shelf by shelf, which the Home tab draws above its playlists.
-    pub shelves: Vec<HubShelf>,
-    /// Why the source's playlists or songs could not be read, if it failed.
-    pub error: Option<String>,
-    /// Why the source's albums could not be read, kept apart so a failed artist list does not
-    /// mark the album tab, and the other way round.
-    pub albums_error: Option<String>,
-    pub artists_error: Option<String>,
-}
 
 /// Everything the Local hub shows: the playlists and songs of every connected source.
 pub struct Hub {
@@ -114,7 +83,7 @@ impl Hub {
             sources.push((
                 TrackSource::Local,
                 local,
-                Shape::Catalog(Catalog::Fixed),
+                hub::local_shape(),
                 session.local_provider().name().to_owned(),
             ));
         }
@@ -136,75 +105,23 @@ impl Hub {
             let mut homes = Vec::new();
             for (source, api, shape, name) in sources {
                 let read = api.clone();
+                let source_for_task = source.clone();
+                let name_for_task = name.clone();
                 let loaded = join(io.spawn(async move {
-                    let playlists = read.playlists().await.map_err(|error| format!("{error:#}"));
-                    let tracks = match shape {
-                        Shape::Saved => read.saved_tracks().await,
-                        Shape::Catalog(_) => read.all_tracks().await,
-                    }
-                    .map_err(|error| format!("{error:#}"));
-                    let albums = match shape {
-                        Shape::Saved => read.saved_albums().await,
-                        Shape::Catalog(_) => read.all_albums().await,
-                    }
-                    .map_err(|error| format!("{error:#}"));
-                    let artists = match shape {
-                        Shape::Saved => read.saved_artists().await,
-                        Shape::Catalog(_) => read.all_artists().await,
-                    }
-                    .map_err(|error| format!("{error:#}"));
-                    Ok((playlists, tracks, albums, artists))
+                    Ok(
+                        hub::load_source_library(&*read, shape, source_for_task, name_for_task)
+                            .await,
+                    )
                 }))
                 .await;
                 homes.push((source.clone(), api, name.clone()));
                 this.update(cx, |this, cx| {
-                    let (playlists, tracks, albums, artists) = match loaded {
-                        Ok((playlists, tracks, albums, artists)) => {
-                            (playlists, tracks, albums, artists)
-                        }
-                        Err(error) => {
-                            let error = format!("{error:#}");
-                            (
-                                Err(error.clone()),
-                                Err(error.clone()),
-                                Err(error.clone()),
-                                Err(error),
-                            )
-                        }
+                    let section = match loaded {
+                        Ok(section) => section,
+                        Err(error) => HubSection::failed(source, name, format!("{error:#}")),
                     };
-                    let error = playlists
-                        .as_ref()
-                        .err()
-                        .or_else(|| tracks.as_ref().err())
-                        .cloned();
-                    let albums_error = albums.as_ref().err().cloned();
-                    let artists_error = artists.as_ref().err().cloned();
-                    if let Some(error) = &error {
-                        log::warn!("hub: cannot read {}'s library: {error}", source.text());
-                    }
-                    if let Some(error) = &albums_error {
-                        log::warn!("hub: cannot read {}'s albums: {error}", source.text());
-                    }
-                    if let Some(error) = &artists_error {
-                        log::warn!("hub: cannot read {}'s artists: {error}", source.text());
-                    }
-                    let mut tracks = tracks.unwrap_or_default();
-                    for track in &mut tracks {
-                        track.meta.edit(|meta| meta.source = Some(source.clone()));
-                    }
-                    this.tracks.extend(tracks.iter().cloned());
-                    this.sections.push(HubSection {
-                        source,
-                        name,
-                        playlists: playlists.unwrap_or_default(),
-                        tracks,
-                        albums: albums.unwrap_or_default(),
-                        artists: artists.unwrap_or_default(),
-                        shelves: Vec::new(),
-                        error,
-                        albums_error,
-                        artists_error,
-                    });
+                    this.tracks.extend(section.tracks.iter().cloned());
+                    this.sections.push(section);
                     cx.notify();
                 })
                 .ok();
@@ -213,10 +130,14 @@ impl Hub {
             // The home feed can take longer than the library, so its shelves land after the
             // source's playlists and songs are already on screen.
             for (source, api, _) in homes {
-                let home = join(io.spawn(async move { api.home().await })).await;
+                let source_for_task = source.clone();
+                let home = join(
+                    io.spawn(async move { hub::load_source_home(&*api, &source_for_task).await }),
+                )
+                .await;
                 this.update(cx, |this, cx| {
                     let shelves = match home {
-                        Ok(home) => shelves_of(home, &source),
+                        Ok(shelves) => shelves,
                         Err(error) => {
                             log::warn!("hub: cannot read {}'s home feed: {error:#}", source.text());
                             Vec::new()
@@ -337,66 +258,4 @@ impl Hub {
             }
         }));
     }
-}
-
-/// Turns a provider's home feed into the shelves the hub can play: quick picks, what the
-/// provider lists as played lately, and every feed shelf that holds songs or playlists. Albums,
-/// artists and genres wait for source-aware pages, so a shelf of only those adds nothing.
-fn shelves_of(home: HomeFeed, source: &TrackSource) -> Vec<HubShelf> {
-    let mut shelves = Vec::new();
-    if let Some(tracks) = home.quick_picks {
-        let tracks = stamped(tracks, source);
-        if !tracks.is_empty() {
-            shelves.push(HubShelf {
-                title: "home-quick-picks".to_owned(),
-                tracks,
-                playlists: Vec::new(),
-            });
-        }
-    }
-
-    let (tracks, playlists) = split_items(home.listen_again, source);
-    if !tracks.is_empty() || !playlists.is_empty() {
-        shelves.push(HubShelf {
-            title: "home-recently-played".to_owned(),
-            tracks,
-            playlists,
-        });
-    }
-
-    for section in home.sections {
-        let (tracks, playlists) = split_items(section.items, source);
-        if !tracks.is_empty() || !playlists.is_empty() {
-            shelves.push(HubShelf {
-                title: section.title,
-                tracks,
-                playlists,
-            });
-        }
-    }
-    shelves
-}
-
-/// Splits a feed shelf into the songs and playlists the hub can play, dropping the rest.
-fn split_items(items: Vec<GenreItem>, source: &TrackSource) -> (Vec<Track>, Vec<Playlist>) {
-    let mut tracks = Vec::new();
-    let mut playlists = Vec::new();
-    for item in items {
-        match item {
-            GenreItem::Track(track) => tracks.push(track),
-            GenreItem::Playlist(playlist) => playlists.push(playlist),
-            GenreItem::Album(_) | GenreItem::Artist(_) | GenreItem::Genre(_) => {}
-        }
-    }
-    playlists.truncate(SHELF_LIMIT);
-    (stamped(tracks, source), playlists)
-}
-
-/// Stamps `source` on the songs and keeps the shelf to its card limit.
-fn stamped(mut tracks: Vec<Track>, source: &TrackSource) -> Vec<Track> {
-    tracks.truncate(SHELF_LIMIT);
-    for track in &mut tracks {
-        track.meta.edit(|meta| meta.source = Some(source.clone()));
-    }
-    tracks
 }

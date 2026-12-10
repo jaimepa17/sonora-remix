@@ -201,6 +201,7 @@ rodio = { version = "0.22", default-features = false, features = [
     "playback",
     "experimental",
 ] }
+rquickjs-sys = "0.12"
 rtrb = "0.4"
 rusqlite = { version = "0.43", features = ["bundled"] }
 # Pinned exactly: a young crate, and the decoder every HE-AAC stream goes through.
@@ -263,6 +264,10 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = [
     "connect",
     "rustls-tls-native-roots",
 ] }
+uniffi = { version = "0.33", features = ["tokio"] }
+jni = "0.22"
+ndk-context = "0.1"
+android_logger = "0.15"
 
 [patch.crates-io]
 # Symphonia 0.6.1 plus a fix that decodes the 33-bit side channel of 32-bit stereo FLAC. Every

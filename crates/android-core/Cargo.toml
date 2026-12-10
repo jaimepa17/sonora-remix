@@ -1,0 +1,52 @@
+[package]
+name = "sonora_android_core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+bindgen-cli = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen-cli"]
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+brand.workspace = true
+engine.workspace = true
+futures.workspace = true
+jiff.workspace = true
+local.workspace = true
+log.workspace = true
+logic.workspace = true
+lyric-sources.workspace = true
+lyrics.workspace = true
+music.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sound.workspace = true
+spotify.workspace = true
+storage.workspace = true
+tokio.workspace = true
+uniffi.workspace = true
+youtube.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger.workspace = true
+jni.workspace = true
+ndk-context.workspace = true
+rquickjs-sys = { workspace = true, features = ["bindgen"] }
+rustls-platform-verifier.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

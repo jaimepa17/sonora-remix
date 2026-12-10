@@ -1,0 +1,442 @@
+package io.github.jaimepa17.sonoraremix.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.jaimepa17.sonoraremix.auth.YouTubeSignInDialog
+import io.github.jaimepa17.sonoraremix.ui.components.AddToMixedPlaylistSheet
+import io.github.jaimepa17.sonoraremix.ui.components.ArtworkImage
+import io.github.jaimepa17.sonoraremix.ui.components.SourceBadge
+import io.github.jaimepa17.sonoraremix.ui.screens.DetailScreen
+import io.github.jaimepa17.sonoraremix.ui.screens.HubScreen
+import io.github.jaimepa17.sonoraremix.ui.screens.LibraryScreen
+import io.github.jaimepa17.sonoraremix.ui.screens.NowPlayingSheet
+import io.github.jaimepa17.sonoraremix.ui.screens.SearchScreen
+import io.github.jaimepa17.sonoraremix.ui.screens.SettingsScreen
+import io.github.jaimepa17.sonoraremix.ui.theme.SonoraRemixTheme
+import uniffi.sonora_android_core.PlaybackStatus
+import uniffi.sonora_android_core.SourceKind
+import uniffi.sonora_android_core.TrackDto
+
+private fun destinationIcon(destination: AppDestination) =
+    when (destination) {
+        AppDestination.HUB -> Icons.Rounded.Home
+        AppDestination.SEARCH -> Icons.Rounded.Search
+        AppDestination.LIBRARY -> Icons.Rounded.LibraryMusic
+        AppDestination.SETTINGS -> Icons.Rounded.Settings
+    }
+
+/**
+ * Adaptive top-level shell connecting navigation rail/bar, mini player bar, detail drill-downs,
+ * Now Playing modal sheet, mixed playlist picker, and YouTube login dialog.
+ */
+@Composable
+fun SonoraAppRoot(
+    viewModel: SonoraViewModel,
+    onPickSafFolder: () -> Unit,
+    onPickSafFiles: () -> Unit,
+) {
+    val destination by viewModel.selectedDestination.collectAsStateWithLifecycle()
+    val snapshot by viewModel.playback.collectAsStateWithLifecycle()
+    val displayPositionMs by viewModel.displayPositionMs.collectAsStateWithLifecycle()
+    val providers by viewModel.providers.collectAsStateWithLifecycle()
+    val hubSections by viewModel.hubSections.collectAsStateWithLifecycle()
+    val recentPlays by viewModel.recentPlays.collectAsStateWithLifecycle()
+    val hubLoading by viewModel.hubLoading.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val searchFilter by viewModel.searchFilter.collectAsStateWithLifecycle()
+    val searchResult by viewModel.searchResult.collectAsStateWithLifecycle()
+    val searchLoading by viewModel.searchLoading.collectAsStateWithLifecycle()
+    val librarySource by viewModel.librarySource.collectAsStateWithLifecycle()
+    val libraryTab by viewModel.libraryTab.collectAsStateWithLifecycle()
+    val libraryTracks by viewModel.libraryTracks.collectAsStateWithLifecycle()
+    val libraryAlbums by viewModel.libraryAlbums.collectAsStateWithLifecycle()
+    val libraryArtists by viewModel.libraryArtists.collectAsStateWithLifecycle()
+    val libraryPlaylists by viewModel.libraryPlaylists.collectAsStateWithLifecycle()
+    val mixedPlaylists by viewModel.mixedPlaylists.collectAsStateWithLifecycle()
+    val safRoots by viewModel.safRoots.collectAsStateWithLifecycle()
+    val libraryLoading by viewModel.libraryLoading.collectAsStateWithLifecycle()
+    val detailState by viewModel.detailState.collectAsStateWithLifecycle()
+    val lyrics by viewModel.lyrics.collectAsStateWithLifecycle()
+    val lyricsLoading by viewModel.lyricsLoading.collectAsStateWithLifecycle()
+    val showYouTubeLogin by viewModel.showYouTubeLogin.collectAsStateWithLifecycle()
+    val pendingAddTrack by viewModel.pendingAddTrack.collectAsStateWithLifecycle()
+
+    var showNowPlaying by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(viewModel) {
+        viewModel.snackbarMessages.collect { message ->
+            snackbarHostState.showSnackbar(message)
+        }
+    }
+
+    BackHandler(enabled = detailState != null) {
+        viewModel.popDetail()
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing),
+    ) {
+        val useRail = maxWidth >= 600.dp
+
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (useRail) {
+                NavigationRail(modifier = Modifier.fillMaxHeight()) {
+                    for (item in AppDestination.entries) {
+                        NavigationRailItem(
+                            selected = destination == item,
+                            onClick = { viewModel.selectDestination(item) },
+                            icon = { Icon(destinationIcon(item), contentDescription = item.label) },
+                            label = { Text(item.label) },
+                        )
+                    }
+                }
+            }
+
+            Scaffold(
+                modifier = Modifier.weight(1f),
+                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                bottomBar = {
+                    Column {
+                        snapshot.currentTrack?.let { current ->
+                            MiniPlayerBar(
+                                track = current,
+                                status = snapshot.status,
+                                positionMs = displayPositionMs,
+                                durationMs = snapshot.durationMs.toLong(),
+                                onClick = { showNowPlaying = true },
+                                onTogglePlayPause = viewModel::togglePlayPause,
+                                onNext = viewModel::nextTrack,
+                            )
+                        }
+                        if (!useRail) {
+                            NavigationBar {
+                                for (item in AppDestination.entries) {
+                                    NavigationBarItem(
+                                        selected = destination == item,
+                                        onClick = { viewModel.selectDestination(item) },
+                                        icon = { Icon(destinationIcon(item), contentDescription = item.label) },
+                                        label = { Text(item.label) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                ) {
+                    val activeDetail = detailState
+                    if (activeDetail != null) {
+                        DetailScreen(
+                            state = activeDetail,
+                            activeTrack = snapshot.currentTrack,
+                            onBack = { viewModel.popDetail() },
+                            onPlayTracks = viewModel::playTracks,
+                            onPlayShuffled = { list ->
+                                viewModel.playTracks(list.shuffled(), 0)
+                            },
+                            onPlayNext = viewModel::enqueueNext,
+                            onEnqueueTail = viewModel::enqueueTail,
+                            onAddToMixedPlaylist = viewModel::requestAddToMixedPlaylist,
+                            onRemoveFromMixedPlaylist = viewModel::removeTrackFromMixedPlaylist,
+                            onRenameMixedPlaylist = viewModel::renameMixedPlaylist,
+                            onOpenAlbum = { album -> viewModel.openAlbum(album.source, album.id) },
+                        )
+                    } else {
+                        when (destination) {
+                            AppDestination.HUB -> {
+                                HubScreen(
+                                    sections = hubSections,
+                                    recentPlays = recentPlays,
+                                    isLoading = hubLoading,
+                                    onRefresh = viewModel::refreshAll,
+                                    onPlayTracks = viewModel::playTracks,
+                                    onOpenAlbum = { album -> viewModel.openAlbum(album.source, album.id) },
+                                    onOpenArtist = { artist -> viewModel.openArtist(artist.source, artist.id) },
+                                    onOpenPlaylist = { pl ->
+                                        viewModel.openPlaylist(pl.source, pl.id, pl.mixed)
+                                    },
+                                    onOpenSettings = { viewModel.selectDestination(AppDestination.SETTINGS) },
+                                )
+                            }
+
+                            AppDestination.SEARCH -> {
+                                SearchScreen(
+                                    query = searchQuery,
+                                    filter = searchFilter,
+                                    result = searchResult,
+                                    isLoading = searchLoading,
+                                    activeTrack = snapshot.currentTrack,
+                                    onQueryChange = viewModel::updateSearchQuery,
+                                    onFilterChange = viewModel::setSearchFilter,
+                                    onSubmit = viewModel::submitSearch,
+                                    onPlayTracks = viewModel::playTracks,
+                                    onPlayNext = viewModel::enqueueNext,
+                                    onEnqueueTail = viewModel::enqueueTail,
+                                    onAddToMixedPlaylist = viewModel::requestAddToMixedPlaylist,
+                                    onOpenAlbum = { album -> viewModel.openAlbum(album.source, album.id) },
+                                    onOpenArtist = { artist -> viewModel.openArtist(artist.source, artist.id) },
+                                    onOpenPlaylist = { pl ->
+                                        viewModel.openPlaylist(pl.source, pl.id, pl.mixed)
+                                    },
+                                )
+                            }
+
+                            AppDestination.LIBRARY -> {
+                                LibraryScreen(
+                                    source = librarySource,
+                                    tab = libraryTab,
+                                    tracks = libraryTracks,
+                                    albums = libraryAlbums,
+                                    artists = libraryArtists,
+                                    playlists = libraryPlaylists,
+                                    mixedPlaylists = mixedPlaylists,
+                                    safRoots = safRoots,
+                                    isLoading = libraryLoading,
+                                    activeTrack = snapshot.currentTrack,
+                                    onSelectSource = viewModel::selectLibrarySource,
+                                    onSelectTab = viewModel::selectLibraryTab,
+                                    onPlayTracks = viewModel::playTracks,
+                                    onPlayNext = viewModel::enqueueNext,
+                                    onEnqueueTail = viewModel::enqueueTail,
+                                    onAddToMixedPlaylist = viewModel::requestAddToMixedPlaylist,
+                                    onOpenAlbum = { album -> viewModel.openAlbum(album.source, album.id) },
+                                    onOpenArtist = { artist -> viewModel.openArtist(artist.source, artist.id) },
+                                    onOpenPlaylist = { pl ->
+                                        viewModel.openPlaylist(pl.source, pl.id, pl.mixed)
+                                    },
+                                    onPickSafFolder = onPickSafFolder,
+                                    onPickSafFiles = onPickSafFiles,
+                                    onRemoveSafRoot = viewModel::removeSafRoot,
+                                    onCreateMixedPlaylist = viewModel::createMixedPlaylist,
+                                    onDeleteMixedPlaylist = viewModel::deleteMixedPlaylist,
+                                )
+                            }
+
+                            AppDestination.SETTINGS -> {
+                                SettingsScreen(
+                                    providers = providers,
+                                    safRoots = safRoots,
+                                    snapshot = snapshot,
+                                    onSignInSpotify = viewModel::signInSpotify,
+                                    onCancelSpotify = viewModel::cancelSpotifySignIn,
+                                    onOpenYouTubeSignIn = viewModel::openYouTubeSignIn,
+                                    onSignOut = viewModel::signOut,
+                                    onPickSafFolder = onPickSafFolder,
+                                    onPickSafFiles = onPickSafFiles,
+                                    onRemoveSafRoot = viewModel::removeSafRoot,
+                                    onSetNormalization = viewModel::setNormalization,
+                                    onSetEqualizer = viewModel::setEqualizer,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showNowPlaying) {
+        NowPlayingSheet(
+            snapshot = snapshot,
+            displayPositionMs = displayPositionMs,
+            lyrics = lyrics,
+            lyricsLoading = lyricsLoading,
+            onTogglePlayPause = viewModel::togglePlayPause,
+            onPrevious = viewModel::previousTrack,
+            onNext = viewModel::nextTrack,
+            onSeekTo = viewModel::seekTo,
+            onToggleShuffle = viewModel::toggleShuffle,
+            onCycleRepeat = viewModel::cycleRepeat,
+            onDjNextSection = viewModel::djNextSection,
+            onJumpToQueueIndex = viewModel::jumpToQueueIndex,
+            onRemoveQueueIndex = viewModel::removeQueueIndex,
+            onAddToMixedPlaylist = viewModel::requestAddToMixedPlaylist,
+            onDismiss = { showNowPlaying = false },
+        )
+    }
+
+    pendingAddTrack?.let { trackToAdd ->
+        AddToMixedPlaylistSheet(
+            track = trackToAdd,
+            playlists = mixedPlaylists,
+            onSelectPlaylist = { pl -> viewModel.addTrackToMixedPlaylist(pl.id, trackToAdd) },
+            onCreatePlaylistAndAdd = { name -> viewModel.createMixedPlaylistAndAdd(name, trackToAdd) },
+            onDismiss = viewModel::dismissAddToMixedPlaylist,
+        )
+    }
+
+    if (showYouTubeLogin) {
+        YouTubeSignInDialog(
+            onCookiesCaptured = viewModel::submitYouTubeCookies,
+            onDismiss = viewModel::dismissYouTubeSignIn,
+        )
+    }
+}
+
+@Composable
+fun MiniPlayerBar(
+    track: TrackDto,
+    status: PlaybackStatus,
+    positionMs: Long,
+    durationMs: Long,
+    onClick: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 4.dp,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            val progress = if (durationMs > 0L) {
+                (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ArtworkImage(
+                    url = track.coverUrl,
+                    contentDescription = track.title,
+                    modifier = Modifier.size(44.dp),
+                    cornerRadius = 8.dp,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SourceBadge(source = track.source)
+                        Text(
+                            text = track.artists,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                IconButton(onClick = onTogglePlayPause) {
+                    if (status == PlaybackStatus.LOADING) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(
+                            imageVector = if (status == PlaybackStatus.PLAYING) {
+                                Icons.Rounded.Pause
+                            } else {
+                                Icons.Rounded.PlayArrow
+                            },
+                            contentDescription = "Reproducir o pausar",
+                        )
+                    }
+                }
+                IconButton(onClick = onNext) {
+                    Icon(Icons.Rounded.SkipNext, contentDescription = "Siguiente")
+                }
+            }
+        }
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun MiniPlayerBarPreview() {
+    SonoraRemixTheme(darkTheme = true) {
+        MiniPlayerBar(
+            track = TrackDto(
+                id = "demo",
+                source = SourceKind.SPOTIFY,
+                title = "Midnight City",
+                artists = "M83",
+                artistIds = emptyList(),
+                album = "Hurry Up, We're Dreaming",
+                albumId = null,
+                coverUrl = null,
+                durationMs = 243_000uL,
+                explicit = false,
+                playable = true,
+                trackNumber = 1u,
+            ),
+            status = PlaybackStatus.PLAYING,
+            positionMs = 95_000L,
+            durationMs = 243_000L,
+            onClick = {},
+            onTogglePlayPause = {},
+            onNext = {},
+        )
+    }
+}

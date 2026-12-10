@@ -108,7 +108,7 @@ The Android app would reuse those crates through a Rust core, while its UI and p
 
 ## A native Android app
 
-**There is no Android app yet.** This is a plan, not a release. The goal is a real native app, not a mobile web page or a remote control for the desktop.
+The native Android app MVP now lives in this repository under [`android/`](android/) backed by [`crates/android-core/`](crates/android-core/), with dedicated Android-only releases triggered by `android-v*` tags.
 
 ### Why native
 
@@ -116,24 +116,19 @@ The Android app would reuse those crates through a Rust core, while its UI and p
 - Android needs its own lifecycle, media session, storage permission model and playback service.
 - The provider logic, however, is reusable. That is the point of keeping `music` and `logic` free of GPUI.
 
-### Planned shape
+### Current architecture
 
-- **UI:** Kotlin and Jetpack Compose, Material 3, with the same information architecture as the desktop app: Local hub, Home, Search, Recent, Library, mixed playlists.
-- **Core:** the Rust `music`, `logic` and provider crates, exposed to Kotlin through JNI or UniFFI. One implementation of the provider rules, not a second one in Kotlin.
-- **Playback:** Android Media3/ExoPlayer, a foreground media service, media notifications and Android Auto.
-- **Local files:** the Storage Access Framework for user-picked folders, plus an on-device index. The same rule as desktop: only what the listener adds is scanned.
-- **Credentials:** Android Keystore for secrets, with Spotify OAuth and the provider sign-in flows adapted to mobile.
-- **Sync:** optional Sonora Sessions support, so the phone and desktop can share listening sessions and, later, playlists.
-- **DRM:** provider-protected playback needs an Android-compatible path. The desktop Widevine host is not portable as it stands.
+- **UI:** Kotlin and Jetpack Compose, Material 3 (`android/`), with adaptive navigation (`NavigationBar` / `NavigationRail`), Hub, Search, Library, Detail pages, Settings, and a Now Playing sheet with queue and synced lyrics.
+- **Core:** [`crates/android-core`](crates/android-core/) exposes `music`, `logic`, `sound`, `engine`, `spotify`, `youtube`, `local` and `lyric-sources` to Kotlin via UniFFI (`0.33`).
+- **Playback:** Rust `engine`/`sound` (`cpal` AAudio) wrapped in Android Media3 `MediaLibraryService` + `SimpleBasePlayer`, with audio focus, ducking, noisy-disconnect handling, media notifications, 10-band EQ and loudness normalization.
+- **Local files:** Storage Access Framework (`OpenDocumentTree` / `OpenMultipleDocuments`) + SQLite `SafStore`. Opening the app never scans storage automatically.
+- **Credentials:** Android Keystore AES-256-GCM wrapping key for `music::vault::Vault`, Spotify PKCE via Chrome Custom Tabs, and YouTube Music WebView cookies + offscreen BotGuard PO token minter.
 
-### Milestones
+### Remaining milestones
 
-1. **Core on Android.** Build the Rust crates for Android, expose a small JNI/UniFFI surface, and prove sign-in, library and playback metadata work.
-2. **First native UI.** Local hub, Home, Search, Recent and a playable queue.
-3. **Platform playback.** Background service, notifications, Bluetooth/headset controls and Android Auto.
-4. **Mixed playlists and sync.** The full Sonora Remix model on the phone, with optional Sessions sync.
-
-There is no ETA. The desktop fork comes first; the Android app is the next major chapter, and it will be developed in the open when it starts.
+1. **Full Android Auto browse & search:** expand the `MediaLibraryService` browse tree beyond Recents and Mixed Playlists.
+2. **Sonora Sessions & sync:** optional sync between desktop and Android.
+3. **Additional providers & DRM:** Tidal, Deezer, self-hosted servers, and Android MediaDrm path.
 
 ## Install
 
@@ -185,6 +180,20 @@ The portable release is `target\release\sonora-remix.exe` plus the MinGW runtime
 
 The fork builds like upstream Sonora; see the [upstream documentation](https://sonorahq.org/docs) for the platform dependencies. No packaged Remix releases are provided for those platforms yet.
 
+### Android
+
+Requirements:
+
+- Rust targets: `aarch64-linux-android`, `x86_64-linux-android` (and `armv7-linux-androideabi` for 32-bit ARM).
+- Android SDK (API 36), NDK (`28.2.13676358`), Java 21, and `cargo-ndk`.
+
+```sh
+./scripts/build-android-core.sh
+cd android && ./gradlew assembleDebug testDebugUnitTest
+```
+
+To publish an Android-only GitHub Release, push a tag matching `android-v*` (for example `android-v0.1.0`), which triggers [`.github/workflows/android-release.yml`](.github/workflows/android-release.yml).
+
 ### Checks
 
 ```sh
@@ -225,6 +234,6 @@ Sonora Remix is an unofficial client and is not affiliated with, endorsed by or 
 
 La idea es sencilla: tu música no debería obligarte a cambiar de perfil. El perfil **Centro local** reúne todas las fuentes; Inicio, Recientes y Buscar mezclan sus resultados y cada canción se reproduce desde el proveedor al que pertenece. Las playlists pueden combinar canciones de cualquier fuente. Los archivos locales solo se indexan de las carpetas o archivos que tú agregas, y abrir la app no recorre el disco.
 
-**Estado:** funciona en escritorio (Windows, macOS y Linux). Todavía no hay app para Android; este repositorio deja preparada la lógica (`music`, `logic`) para reutilizarla en una app nativa de Android en Kotlin/Compose, con el núcleo en Rust, reproducción con Media3, archivos locales con SAF y sincronización opcional con Sonora Sessions. Es un plan a futuro, no una versión disponible.
+**Estado:** funciona en escritorio (Windows, macOS y Linux) y cuenta con un MVP nativo para Android (`android/` + `crates/android-core`) en Kotlin/Jetpack Compose con reproducción en segundo plano sobre Media3 + Rust AAudio, archivos locales vía SAF, Spotify, YouTube Music y playlists mixtas.
 
 **Licencia:** GPLv3. Sonora Remix no está afiliado a Spotify, Google ni al proyecto Sonora original.

@@ -243,7 +243,7 @@ impl ItemMenu {
             .state(shelf)
             .playlists()
             .iter()
-            .filter(|playlist| playlist.takes_tracks())
+            .filter(|playlist| playlist.takes_tracks() && (!playlist.mixed || !tracks.is_empty()))
             .cloned()
             .collect();
         // A mixed playlist appears under every song, whichever source it came from. It cannot
@@ -259,10 +259,6 @@ impl ItemMenu {
                     .cloned(),
             );
         }
-        let playlists: Vec<Playlist> = playlists
-            .into_iter()
-            .filter(|playlist| !playlist.mixed || !tracks.is_empty())
-            .collect();
         let ids = match &addition {
             Addition::Tracks(ids) => ids.clone(),
             Addition::Album(_) => Vec::new(),

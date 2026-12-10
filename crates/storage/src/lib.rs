@@ -141,10 +141,7 @@ pub struct Database {
 
 impl Database {
     pub fn standard() -> Self {
-        let data = dirs::data_local_dir()
-            .unwrap_or_else(std::env::temp_dir)
-            .join(brand::DIR);
-        Self::at(data.join("state.sqlite"))
+        Self::at(brand::data_dir_or_temp().join("state.sqlite"))
     }
 
     pub fn at(path: PathBuf) -> Self {

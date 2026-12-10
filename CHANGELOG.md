@@ -19,6 +19,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A source whose library fails to load shows the reason and a way to manage its accounts.
 - A stored account whose session expired says so when it fails to come back, with a way to sign in again.
 - The cookie sign-in guide asks to close the incognito window afterwards, since another open window on the same Google session invalidates Sonora's.
+- Native Android app MVP (`android/` + `crates/android-core`) with Spotify PKCE, YouTube Music, on-demand local SAF folders/files, Local hub, mixed playlists, synced lyrics, 10-band equalizer, and Media3 background playback over Rust AAudio.
 
 ### Changed
 

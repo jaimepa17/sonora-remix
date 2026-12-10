@@ -1283,16 +1283,7 @@ impl Playback {
     /// The source a track plays from: the one it carries, or the active account for a track that
     /// predates sources, and the music folder for a file or a station.
     fn source_of(&self, track: &Track) -> TrackSource {
-        if let Some(source) = &track.meta.source {
-            return source.clone();
-        }
-        match track.id.as_ref() {
-            Some(id) if id.plays_locally() => TrackSource::Local,
-            _ => self
-                .active_source
-                .clone()
-                .unwrap_or_else(|| TrackSource::provider("")),
-        }
+        logic::routing::source_of(track, self.active_source.as_ref())
     }
 
     /// The engine a source plays through: local files, the active account, or one kept live in
@@ -1401,7 +1392,7 @@ impl Playback {
         // A gapless join only ever happens inside one engine. Lining a track up in another
         // engine would join it to whatever that engine last held, and the load that follows
         // would resume that track instead of this one.
-        let segue = segue && self.source.as_ref() == Some(&source);
+        let segue = segue && logic::routing::can_segue(self.source.as_ref(), &source);
         if self
             .preloaded
             .as_ref()

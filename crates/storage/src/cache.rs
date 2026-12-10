@@ -45,12 +45,8 @@ const TRIM_LYRICS: &str = "DELETE FROM lyrics WHERE key NOT IN
      (SELECT key FROM lyrics ORDER BY stored DESC LIMIT ?)";
 
 /// The cache every part of the app shares, so they share its connections too.
-static STANDARD: LazyLock<Cache> = LazyLock::new(|| {
-    let dir = dirs::cache_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join(brand::DIR);
-    Cache::at(dir.join("cache.sqlite"))
-});
+static STANDARD: LazyLock<Cache> =
+    LazyLock::new(|| Cache::at(brand::cache_dir().join("cache.sqlite")));
 
 /// Stores data Sonora can fetch or reconstruct in the cache directory.
 /// Calls borrow independent SQLite connections and use write-ahead logging where available.

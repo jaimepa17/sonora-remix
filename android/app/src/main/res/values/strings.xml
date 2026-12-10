@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Sonora Remix</string>
+    <string name="playback_notification_channel_name">Reproducción de audio</string>
+    <string name="playback_notification_channel_desc">Controles multimedia de Sonora Remix</string>
+</resources>

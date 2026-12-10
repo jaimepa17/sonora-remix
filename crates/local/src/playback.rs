@@ -46,6 +46,30 @@ pub fn factory() -> Arc<dyn PlaybackFactory> {
     engine::factory(|_| Local)
 }
 
+/// Callback that opens a platform-managed URI (such as Android SAF `content://`) as a [`File`].
+pub type ContentOpener = Arc<dyn Fn(&str) -> Result<File> + Send + Sync>;
+
+static CONTENT_OPENER: Mutex<Option<ContentOpener>> = Mutex::new(None);
+
+/// Registers the platform callback used to open `content://` track URIs for local playback.
+pub fn set_content_opener(opener: ContentOpener) {
+    *CONTENT_OPENER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(opener);
+}
+
+fn open_file(path: &Path) -> Result<File> {
+    if let Some(raw) = path.to_str().filter(|raw| raw.starts_with("content://")) {
+        let opener = CONTENT_OPENER
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .context("no content URI opener registered")?;
+        return opener(raw);
+    }
+    File::open(path).with_context(|| format!("cannot open {}", path.display()))
+}
+
 struct Local;
 
 #[async_trait]
@@ -76,7 +100,13 @@ impl Fetch for Local {
         };
         tokio::task::spawn_blocking(move || {
             let decoder = decode(&path)?;
-            let tagged = tags::tagged(&path);
+            let tagged = match path
+                .to_str()
+                .is_some_and(|raw| raw.starts_with("content://"))
+            {
+                true => open_file(&path).ok().and_then(tags::tagged_file),
+                false => tags::tagged(&path),
+            };
             Ok(Loaded {
                 length: decoder.total_duration(),
                 loudness: tagged.as_ref().and_then(tags::loudness),
@@ -163,8 +193,7 @@ impl Seek for Audio {
 /// Opens a local file and builds its decoder, reading the tag in front of the audio and the
 /// first frame through the same open file.
 fn decode(path: &Path) -> Result<Decoder> {
-    let mut file =
-        std::fs::File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let mut file = open_file(path)?;
     let length = file.metadata().ok().map(|meta| meta.len());
 
     let skip = wire::id3v2_end_in(&mut file, path);

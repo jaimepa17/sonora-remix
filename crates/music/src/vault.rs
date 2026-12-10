@@ -1411,10 +1411,7 @@ fn footprint(path: &Path) -> u64 {
 
 /// Sonora's downloads folder, `$XDG_DATA_HOME/sonora/downloads`.
 fn pinned_root() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join(brand::DIR)
-        .join("downloads")
+    brand::data_dir_or_temp().join("downloads")
 }
 
 /// Removes what a crash left half-written under `root` a while ago, and answers every whole

@@ -29,6 +29,12 @@ use music::{
 use storage::{Cache, Database};
 
 pub use lyrics::LocalLyrics;
+pub use playback::{ContentOpener, set_content_opener};
+
+/// Builds a playback engine factory for local files and internet radio stations.
+pub fn playback_factory() -> Arc<dyn PlaybackFactory> {
+    playback::factory()
+}
 
 pub struct LocalProvider {
     cache_dir: PathBuf,

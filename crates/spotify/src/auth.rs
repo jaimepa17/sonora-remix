@@ -60,6 +60,7 @@ impl Account {
                 success_message,
                 |url| {
                     prompt(SignInPrompt::Url(url.to_owned()));
+                    #[cfg(not(target_os = "android"))]
                     open::that_in_background(url);
                 },
             );
@@ -141,7 +142,7 @@ impl AuthConfig {
 
     fn credential_path(&self) -> Result<PathBuf> {
         let private =
-            dirs::data_local_dir().context("cannot find a private folder for credentials")?;
+            brand::private_root().context("cannot find a private folder for credentials")?;
         let path = self.oauth_file();
         anyhow::ensure!(
             path.starts_with(&private),

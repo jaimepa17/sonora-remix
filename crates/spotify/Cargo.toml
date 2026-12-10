@@ -9,6 +9,7 @@ aes.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 base64.workspace = true
+brand.workspace = true
 bytes.workspace = true
 ctr.workspace = true
 dirs.workspace = true

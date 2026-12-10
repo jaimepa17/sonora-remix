@@ -105,10 +105,7 @@ pub(crate) fn archive() -> Option<&'static str> {
 
 /// Keeps the installed binary outside the cache.
 pub(crate) fn store() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join(brand::DIR)
-        .join("soloist")
+    brand::data_dir_or_temp().join("soloist")
 }
 
 /// Path to the platform executable.

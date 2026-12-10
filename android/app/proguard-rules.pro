@@ -1,0 +1,8 @@
+-keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }
+-keep class com.sun.jna.** { *; }
+-keep class uniffi.sonora_android_core.** { *; }
+-keep class io.github.jaimepa17.sonoraremix.core.NativeBridge { *; }
+-keepclassmembers class io.github.jaimepa17.sonoraremix.auth.PoTokenMinter$Bridge {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-dontwarn com.sun.jna.**

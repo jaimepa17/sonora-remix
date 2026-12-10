@@ -65,5 +65,8 @@ windows = { workspace = true, features = [
     "Win32_System_Variant",
 ] }
 
+[target.'cfg(target_os = "android")'.dependencies]
+cpal = { workspace = true, features = ["realtime"] }
+
 [lints]
 workspace = true
