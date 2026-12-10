@@ -47,6 +47,7 @@ import uniffi.sonora_android_core.ProviderStatus
 import uniffi.sonora_android_core.SafRootDto
 import uniffi.sonora_android_core.SafTrackInput
 import uniffi.sonora_android_core.SearchResultDto
+import uniffi.sonora_android_core.SoloistStatusDto
 import uniffi.sonora_android_core.SourceKind
 import uniffi.sonora_android_core.TrackDto
 
@@ -175,6 +176,16 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
     val pendingAddTrack: StateFlow<TrackDto?> = _pendingAddTrack.asStateFlow()
 
     private val _logs = MutableStateFlow<List<LogEntryDto>>(emptyList())
+
+    private val _soloistStatus = MutableStateFlow<SoloistStatusDto?>(null)
+    val soloistStatus: StateFlow<SoloistStatusDto?> = _soloistStatus.asStateFlow()
+
+    private val _soloistBusy = MutableStateFlow(false)
+    val soloistBusy: StateFlow<Boolean> = _soloistBusy.asStateFlow()
+
+    init {
+        refreshSoloistStatus()
+    }
     val logs: StateFlow<List<LogEntryDto>> = _logs.asStateFlow()
 
     private val _updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
@@ -185,6 +196,7 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var hubJob: Job? = null
+    private var libraryJob: Job? = null
     private var lyricsJob: Job? = null
     private var detailJob: Job? = null
     private var searchJob: Job? = null
@@ -192,14 +204,13 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
     init {
         SonoraCoreHolder.initialize(application)
         connectMediaController()
-        refreshAll()
-        refreshLogs()
+        refreshMixedAndSaf()
+        refreshRecentPlays()
         checkForUpdates(silent = true)
 
         viewModelScope.launch {
             SonoraCoreHolder.toastEvents.collect { msg ->
                 _snackbarMessages.tryEmit(msg)
-                refreshLogs()
             }
         }
 
@@ -225,8 +236,8 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         viewModelScope.launch {
-            SonoraCoreHolder.playback.collect { snap ->
-                _displayPositionMs.value = snap.positionMs.toLong().coerceAtLeast(0L)
+            SonoraCoreHolder.positionMs.collect { pos ->
+                _displayPositionMs.value = pos
             }
         }
 
@@ -300,10 +311,17 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
             // flow and the session-ready signal both ask for the hub within a few milliseconds.
             delay(250L)
             _hubLoading.value = true
-            runCatching { SonoraCoreHolder.core().loadHub() }
-                .onSuccess { _hubSections.value = it }
-                .onFailure { _snackbarMessages.tryEmit(it.readableCoreMessage()) }
-            _hubLoading.value = false
+            try {
+                val result = runCatching { SonoraCoreHolder.core().loadHub() }
+                if (!isActive) return@launch
+                result
+                    .onSuccess { _hubSections.value = it }
+                    .onFailure { _snackbarMessages.tryEmit(it.readableCoreMessage()) }
+            } finally {
+                if (isActive) {
+                    _hubLoading.value = false
+                }
+            }
         }
     }
 
@@ -352,23 +370,27 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refreshLibrary() {
         val source = _librarySource.value
-        viewModelScope.launch(Dispatchers.IO) {
+        libraryJob?.cancel()
+        libraryJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(200L)
             _libraryLoading.value = true
-            val core = SonoraCoreHolder.core()
-            runCatching { core.libraryTracks(source) }
-                .onSuccess { _libraryTracks.value = it }
-                .onFailure { _libraryTracks.value = emptyList() }
-            runCatching { core.libraryAlbums(source) }
-                .onSuccess { _libraryAlbums.value = it }
-                .onFailure { _libraryAlbums.value = emptyList() }
-            runCatching { core.libraryArtists(source) }
-                .onSuccess { _libraryArtists.value = it }
-                .onFailure { _libraryArtists.value = emptyList() }
-            runCatching { core.libraryPlaylists(source) }
-                .onSuccess { _libraryPlaylists.value = it }
-                .onFailure { _libraryPlaylists.value = emptyList() }
-            refreshMixedAndSafInternal(core)
-            _libraryLoading.value = false
+            try {
+                val core = SonoraCoreHolder.core()
+                val tracks = runCatching { core.libraryTracks(source) }.getOrDefault(emptyList())
+                val albums = runCatching { core.libraryAlbums(source) }.getOrDefault(emptyList())
+                val artists = runCatching { core.libraryArtists(source) }.getOrDefault(emptyList())
+                val playlists = runCatching { core.libraryPlaylists(source) }.getOrDefault(emptyList())
+                if (!isActive) return@launch
+                _libraryTracks.value = tracks
+                _libraryAlbums.value = albums
+                _libraryArtists.value = artists
+                _libraryPlaylists.value = playlists
+                refreshMixedAndSafInternal(core)
+            } finally {
+                if (isActive) {
+                    _libraryLoading.value = false
+                }
+            }
         }
     }
 
@@ -576,6 +598,9 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
     fun signOut(source: SourceKind) {
         viewModelScope.launch(Dispatchers.IO) {
             SonoraCoreHolder.core().signOut(source)
+            if (source == SourceKind.YOU_TUBE) {
+                SonoraCoreHolder.releasePoTokenMinter()
+            }
             refreshHub()
             refreshLibrary()
         }
@@ -768,6 +793,58 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { SonoraCoreHolder.core().recentLogs() }
                 .onSuccess { _logs.value = it }
+        }
+    }
+
+    fun refreshSoloistStatus() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { SonoraCoreHolder.core().soloistStatus() }
+                .onSuccess { _soloistStatus.value = it }
+        }
+    }
+
+    fun setupSoloist(apiKey: String) {
+        if (_soloistBusy.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _soloistBusy.value = true
+            try {
+                runCatching { SonoraCoreHolder.core().soloistSetup(apiKey) }
+                    .onSuccess { _soloistStatus.value = it }
+                    .onFailure { showMessage(it.readableCoreMessage()) }
+            } finally {
+                _soloistBusy.value = false
+            }
+        }
+    }
+
+    fun setSoloistEnabled(enabled: Boolean) {
+        if (_soloistBusy.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _soloistBusy.value = true
+            try {
+                runCatching { SonoraCoreHolder.core().soloistSetEnabled(enabled) }
+                    .onSuccess { _soloistStatus.value = it }
+                    .onFailure { showMessage(it.readableCoreMessage()) }
+            } finally {
+                _soloistBusy.value = false
+            }
+        }
+    }
+
+    fun removeSoloist() {
+        if (_soloistBusy.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _soloistBusy.value = true
+            try {
+                runCatching { SonoraCoreHolder.core().soloistRemove() }
+                    .onSuccess {
+                        _soloistStatus.value = it
+                        showMessage("Spotify Soloist desinstalado")
+                    }
+                    .onFailure { showMessage(it.readableCoreMessage()) }
+            } finally {
+                _soloistBusy.value = false
+            }
         }
     }
 

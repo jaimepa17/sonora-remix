@@ -90,6 +90,32 @@ fn socket_address(uri: &Url) -> Option<std::net::SocketAddr> {
         .then_some(std::net::SocketAddr::new(ip, uri.port_or_known_default()?))
 }
 
+/// Binds the OAuth callback listener, waking any abandoned listener on `address` if needed.
+async fn bind_callback(address: std::net::SocketAddr) -> Result<TcpListener> {
+    match TcpListener::bind(address).await {
+        Ok(listener) => Ok(listener),
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+            if let Ok(mut stream) = tokio::net::TcpStream::connect(address).await {
+                let _ = stream
+                    .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                    .await;
+            }
+            let mut last = error;
+            for _ in 0..10 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                match TcpListener::bind(address).await {
+                    Ok(listener) => return Ok(listener),
+                    Err(err) => last = err,
+                }
+            }
+            Err(last).with_context(|| format!("cannot listen for Spotify login at {address}"))
+        }
+        Err(error) => {
+            Err(error).with_context(|| format!("cannot listen for Spotify login at {address}"))
+        }
+    }
+}
+
 /// Exchanges a browser callback with a matching OAuth state for an access token.
 async fn authorize(
     client_id: &str,
@@ -113,9 +139,7 @@ async fn authorize(
     let address = socket_address(&redirect).with_context(|| {
         format!("redirect URI must use an HTTP literal loopback IP: {redirect_uri}")
     })?;
-    let listener = TcpListener::bind(&address)
-        .await
-        .with_context(|| format!("cannot listen for Spotify login at {address}"))?;
+    let listener = bind_callback(address).await?;
     show_url(url.as_str());
 
     loop {
@@ -350,15 +374,7 @@ impl OAuth {
                 Ok(response) => Self::save_login(&login, client_id, response).await,
                 Err(error) => Err(error),
             };
-            let (status, body) = if result.is_ok() {
-                ("200 OK", success_message)
-            } else {
-                ("400 Bad Request", "")
-            };
-            let response = format!(
-                "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
-            );
+            let response = callback_http_response(result.is_ok(), success_message);
             let _ =
                 tokio::time::timeout(REQUEST_TIMEOUT, browser.write_all(response.as_bytes())).await;
             result
@@ -741,6 +757,69 @@ fn write(path: &Path, stored: &Stored) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
+fn callback_http_response(ok: bool, success_message: &str) -> String {
+    let (status, body) = if ok {
+        ("200 OK", success_message)
+    } else {
+        ("400 Bad Request", "")
+    };
+    format!(
+        "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+#[cfg(target_os = "android")]
+fn callback_http_response(ok: bool, _success_message: &str) -> String {
+    android_callback_http_response(ok)
+}
+
+#[cfg(any(target_os = "android", test))]
+fn android_callback_http_response(ok: bool) -> String {
+    let (status, title, subtitle, deep_link, accent, icon) = if ok {
+        (
+            "200 OK",
+            "Sesión iniciada en Spotify",
+            "Ya puedes volver a Sonora Remix.",
+            "sonoraremix://auth/spotify?status=ok",
+            "#1DB954",
+            "✓",
+        )
+    } else {
+        (
+            "400 Bad Request",
+            "No se pudo completar el inicio de sesión",
+            "Vuelve a Sonora Remix para ver el detalle.",
+            "sonoraremix://auth/spotify?status=error",
+            "#EF5350",
+            "!",
+        )
+    };
+    let body = format!(
+        "<!doctype html><html lang=\"es\"><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<meta http-equiv=\"refresh\" content=\"0;url={deep_link}\">\
+<title>{title}</title>\
+<style>body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;\
+background:#0f1115;color:#f4f4f6;font-family:system-ui,-apple-system,sans-serif;padding:24px}}\
+.card{{max-width:360px;width:100%;background:#181b22;border-radius:20px;padding:28px 24px;\
+text-align:center;box-shadow:0 12px 32px rgba(0,0,0,.4)}}\
+.badge{{width:52px;height:52px;border-radius:26px;margin:0 auto 16px;display:flex;\
+align-items:center;justify-content:center;font-size:24px;font-weight:700;background:{accent};color:#0f1115}}\
+h1{{font-size:20px;margin:0 0 8px}}p{{font-size:14px;color:#b4b8c2;margin:0 0 20px;line-height:1.4}}\
+a{{display:inline-block;padding:12px 20px;border-radius:999px;background:{accent};color:#0f1115;\
+font-weight:600;text-decoration:none;font-size:14px}}</style></head>\
+<body><div class=\"card\"><div class=\"badge\">{icon}</div><h1>{title}</h1>\
+<p>{subtitle}</p><a href=\"{deep_link}\">Volver a Sonora Remix</a></div>\
+<script>window.location.replace(\"{deep_link}\");</script></body></html>"
+    );
+    format!(
+        "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -791,5 +870,50 @@ mod tests {
             Ok::<_, anyhow::Error>(())
         })
         .await?
+    }
+
+    #[test]
+    fn android_callback_response_includes_html_and_deep_link() {
+        for (ok, expected_status, expected_link) in [
+            (
+                true,
+                "HTTP/1.1 200 OK\r\n",
+                "sonoraremix://auth/spotify?status=ok",
+            ),
+            (
+                false,
+                "HTTP/1.1 400 Bad Request\r\n",
+                "sonoraremix://auth/spotify?status=error",
+            ),
+        ] {
+            let response = android_callback_http_response(ok);
+            assert!(response.starts_with(expected_status));
+            assert!(response.contains("Content-Type: text/html; charset=utf-8\r\n"));
+            let (head, body) = response.split_once("\r\n\r\n").expect("http separator");
+            assert!(head.contains(&format!("Content-Length: {}", body.len())));
+            assert!(body.contains(expected_link));
+        }
+    }
+
+    #[test]
+    fn bind_callback_wakes_abandoned_listener_on_addr_in_use() {
+        let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
+        runtime.block_on(async {
+            let stale = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let address = stale.local_addr().expect("addr");
+            let task = tokio::spawn(async move {
+                let (socket, _) = stale.accept().await.expect("accept");
+                let mut reader = BufReader::new(socket);
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line).await;
+                drop(reader);
+                drop(stale);
+                line
+            });
+
+            let rebound = bind_callback(address).await.expect("rebind after wake");
+            assert_eq!(rebound.local_addr().expect("rebound addr"), address);
+            assert_eq!(task.await.expect("wake task"), "GET / HTTP/1.1\r\n");
+        });
     }
 }

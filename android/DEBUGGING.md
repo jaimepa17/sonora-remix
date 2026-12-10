@@ -11,9 +11,9 @@ background behavior.
 
 | Role | Model | Android | ABI | Notes |
 | --- | --- | --- | --- | --- |
-| Primary phone | Galaxy S25+ (SM-S936B) | 16 / API 36 | arm64-v8a | Release 0.1.3 installed. The user may be using it for calls; do not touch it unless asked. |
-| Spare phone | Galaxy Note10+ 5G (SM-N976U) | 12 / API 31 | arm64-v8a | Not used in this session yet. |
-| Emulator | AVD `medium_phone` | 36 | x86_64 | Play Store image, created with Android CLI. Preferred target while the phone is busy. |
+| Primary phone | Galaxy S25+ (SM-S936B), serial `R5CY51WZ2ZV` | 16 / API 36 | arm64-v8a | Debug APK installed (app UID 10489). Active target for the phone DNS / Spotify login investigation. On Tigo LTE. |
+| Spare phone | Galaxy Note10+ 5G (SM-N976U), serial `R3CMC03H1BX` | 12 / API 31 | arm64-v8a | Not a test target in this session. |
+| Emulator | AVD `medium_phone` (`emulator-5554`) | 36 | x86_64 | Play Store image, created with Android CLI. Login, hub, DJ and notification work here; native audio keys are still denied. |
 
 When more than one device is connected, always pass the emulator explicitly:
 
@@ -262,6 +262,7 @@ Evidence gathered:
 
 The phone failure is therefore specific to the phone/native context or its network, not DNS in
 general. The debug build and `run-as` are the tools to compare the phone UID against the emulator.
+(Superseded by finding 9: the S25+ carrier IMS/IPv6 setup, and the IPv4-first resolver.)
 
 ### 3. Signed-in Spotify hub exhausts the Java heap
 
@@ -423,7 +424,56 @@ treated that as an error. It now stops the chain and uses the rows already loade
 emulator after the rebuild: the DJ detail opens with **60 canciones** and its track list. Playback
 still depends on the audio-key limitation above.
 
-### 9. Service, notification and MediaSession
+### 9. Phone DNS: the carrier's IMS network breaks `getaddrinfo` (EAI_NODATA)
+
+Reproduced on the S25+ (`R5CY51WZ2ZV`, Tigo LTE). The Spotify OAuth flow gets all the way
+through the browser: the consent page loads, "Continuar a la aplicación" is tapped, and the
+callback reaches the app at `http://127.0.0.1:8989/login`. The **native token exchange** then
+fails before any HTTP request leaves the process:
+
+```text
+the provider could not be reached: cannot reach Spotify Accounts:
+error sending request: client error (Connect):
+dns error: error resolving DNS: failed to lookup address information:
+No address associated with hostname
+```
+
+Evidence gathered on the phone:
+
+- The phone has two networks: **120** (`rmnet_data0`, IPv4, table 1030, default:
+  `mDefaultNetwork=120`) and **101** (IMS, IPv6-only). `ip route get 199.232.95.42 uid 10489`
+  succeeds over the IPv4 route, so routing for the app UID is fine.
+- App-UID resolution works at the shell level: `run-as … /system/bin/ping -c 1
+  accounts.spotify.com` resolves to `199.232.95.42` and replies; `ping6` resolves the name but
+  every IPv6 connection gets "Network is unreachable".
+- **Outlook logs the same failure** on this phone: `android_getaddrinfo failed: EAI_NODATA
+  (No address associated with hostname)`. This is a device/carrier resolver problem, not an app
+  bug.
+- `cmd connectivity bind-process-to-network` does not exist on this build, and a temporary
+  Kotlin `bindProcessToNetwork(activeNetwork)` in `SonoraApplication` **did not fix the token
+  exchange**. That change was reverted; `SonoraApplication.kt` is back to the original.
+
+Working hypothesis: with an IPv6-capable IMS network present, the platform resolver's
+`AI_ADDRCONFIG` path prefers the IPv6 family, asks for AAAA only, and the Tigo DNS answers
+NODATA for public hosts that only have A records.
+
+Fix applied (uncommitted on this branch): an Android-only IPv4-first resolver.
+
+- `crates/net/src/android_dns.rs` adds `Ipv4FirstResolver`: a `reqwest::dns::Resolve`
+  implementation that runs `getaddrinfo(AF_INET)` on a blocking task and falls back to
+  `AF_UNSPEC` when the network gives no A record, so an IPv6-only network still works.
+- `crates/net/src/tls.rs` wires it into `preconfigure` with `#[cfg(target_os = "android")]`;
+  every client built through `net::tls` (Spotify APIs, media, sound, soloist, YouTube) inherits
+  it. Desktop is untouched.
+- `crates/net/Cargo.toml` gains `libc` and `tokio` under `cfg(target_os = "android")`.
+
+The arm64 core was rebuilt with the resolver and the debug APK was installed on the phone.
+**Verification is still pending**: the last login attempt was interrupted right after tapping
+"Continuar a la aplicación" at `(719,1636)`, so it is unknown whether the token exchange now
+succeeds. The next session must rerun the full login (Settings → "Conectar con Spotify" →
+consent → callback) and read the resulting status before concluding anything about the fix.
+
+### 10. Service, notification and MediaSession
 
 With a Spotify track selected, the media session reached `PLAYING`, the Media3 notification showed
 title, artist and the three transport actions, and `SonoraMediaService` stayed foreground in the
@@ -439,25 +489,80 @@ background. The notification belongs to the media service (`isForeground=true`,
 - [x] Install the official Android debugging skills project-locally and verify skill discovery/CLI.
 - [x] Build/install the debug APK on the emulator and confirm the x86_64 core loads.
 - [x] Test app-UID DNS on the emulator (`run-as /system/bin/ping` resolves); the phone DNS failure
-      is not reproduced on the emulator yet.
-- [ ] Fix the phone-specific native DNS failure once the phone is free.
+      is not reproduced on the emulator.
+- [x] Diagnose the phone DNS failure on the S25+ (`R5CY51WZ2ZV`, Tigo LTE): two LTE networks
+      (IPv4 data 120 + IPv6 IMS 101), `EAI_NODATA` also hits Outlook; app-UID routing and shell
+      resolution are fine; `bindProcessToNetwork` did not help and was reverted.
+- [x] Implement the Android-only IPv4-first resolver (`crates/net/src/android_dns.rs`, wired into
+      `net::tls::preconfigure`), rebuild the arm64 core and install the debug APK on the phone.
+- [x] Verify the S25+ Spotify and YouTube logins end to end with the IPv4-first resolver build:
+      verified on `R5CY51WZ2ZV` (`files/sonora/accounts/spotify/spotify-oauth.json` and
+      `files/sonora/accounts/youtube/credentials.json` saved cleanly).
 - [x] Fix the signed-in hub OOM by loading only the home feed and bounding shelves/items.
 - [x] Fix the remaining startup heap spike by loading only the first home page and coalescing
       hub refreshes; the Spotify TLS error was an OutOfMemoryError inside the verifier.
 - [x] Use webpki roots on Android so certificate validation never downloads or parses CRLs in
       the Java heap; desktop keeps the platform verifier.
-- [x] Fix `cancel_spotify_sign_in` state handling.
+- [x] Fix `cancel_spotify_sign_in` state handling and `127.0.0.1:8989` `EADDRINUSE` on retry.
 - [x] Restore Spotify on the emulator with a fresh token (Premium account, display name
       `Pataconconqueso`); the old PC token was invalidated by refresh-token rotation.
 - [x] Verify Spotify login, hub, search, MediaSession, notification and foreground service on the
       emulator.
 - [x] Fix the DJ repeated-page resolution; verified the DJ detail opens with 60 songs.
-- [ ] Fix the native Spotify audio-key denial (access point code 1) or show a specific unsupported
-      message; DJ playback depends on it. `Os::Android` alone did not change it on the emulator.
-- [ ] Verify YouTube playback again after the `net` TLS change (the earlier test passed before it).
-- [ ] Test local SAF playback and the remaining audio/Bluetooth/OEM behavior.
-- [ ] Commit the fixes and record the results here.
-- [ ] Validate auth/audio/Bluetooth/OEM behavior on the phone when it is free.
+- [x] Implement `Os::Linux` Access Point identity fix + Android `arm64-v8a` Spotify Soloist
+      runtime (`Lelonio/Square` `libsq*.so` + `crates/soloist` + `SoloistRuntime.kt` +
+      `SoloistAudio.kt` + Settings UI); pending live Soloist playback test on `R5CY51WZ2ZV`.
+- [ ] Verify YouTube playback, local SAF and OEM notification/audio behavior on the S25+.
+
+## Session state (2026-12-10)
+
+- Branch `android/debug-session`, local only. Committed: `88dc7061` (Android skills) and
+  `cee9f80c` (hub/TLS/DJ stability).
+- **Uncommitted**:
+  - **IPv4-first resolver & TLS/TCP**: `crates/net/src/android_dns.rs` (preserves IPv6
+    `flowinfo`/`scope_id`, adds `lookup_with_port`), `crates/net/src/lib.rs` (`net::connect_tcp`),
+    `crates/net/src/tls.rs` (`preconfigure_http1` / `http1_client_config`), `crates/net/Cargo.toml`,
+    `crates/music/Cargo.toml` (removed unused `webpki-roots`), `crates/youtube/src/playback.rs`
+    (fallback uses `music::tls::client`), and `Cargo.lock`.
+  - **Spotify Access Point, Dealer & OAuth UX**: `crates/spotifyapis/src/http.rs` (`HTTP1` retry
+    uses `preconfigure_http1`), `crates/spotifyapis/src/proto/access_point.rs` (`Os::Android = 7`),
+    `crates/spotifyapis/src/access_point.rs` (`net::connect_tcp`, `Platform::LinuxArm` kept after
+    `Platform::AndroidArm` caused `TryAnotherAP` on S25+, and `"android" | "linux" => Os::Linux`
+    to match the desktop keymaster `client_id`), `crates/spotifyapis/src/dealer.rs` (Android WS
+    uses `net::connect_tcp` + `http1_client_config`), `crates/spotifyapis/src/auth.rs` (HTML
+    callback + `sonoraremix://auth/spotify` deep link + `bind_callback()` wake+retry on
+    `AddrInUse`), `crates/spotify/src/auth.rs` (`release()` on cancel), `AndroidManifest.xml`
+    (`singleTask`, deep link, `enableOnBackInvokedCallback="true"`), `MainActivity.kt`
+    (`onNewIntent`), `SpotifyAuthLauncher.kt`.
+  - **Playback, DJ, Repeat & Logs**: `crates/android-core/src/runtime.rs` (independent
+    `restore_sessions` via `tokio::join!`, `spotify_login_gen` guard, DJ spoken intros excluded
+    from `load_lyrics` and `recent_plays` + stale SQLite cleanup, `PlayerCmd::Next` respects
+    `Repeat::One`), `crates/android-core/src/logs.rs` (`redact_url_queries`).
+  - **Performance Overhaul**: 1000ms lightweight `on_position_changed` callback
+    (`callbacks.rs`/`runtime.rs`/`SonoraCoreHolder.kt`/`SonoraViewModel.kt`), isolated
+    progress/lyrics recompositions (`SonoraAppRoot.kt`, `NowPlayingSheet.kt`), `AsyncImage`
+    (`ArtworkImage.kt`), Coil 3 `SingletonImageLoader.Factory` + `Ipv4FirstDns`
+    (`SonoraApplication.kt`), `HubScreen.kt` keys/`contentType`/`remember`, `PoTokenMinter.kt`
+    5-min idle release.
+  - **`MediaDrm` probe & removal**: Experimental `MediaDrm`/`ExoPlayer` fallback failed on
+    `R5CY51WZ2ZV` (`Spotify has no Widevine MP4 stream for this track` in `TrackV4`) and was
+    cleanly reverted (`SpotifyDrmPlayer.kt`, `media3-exoplayer`, `media3-datasource-okhttp`, and
+    the DRM bridge removed).
+  - **Spotify Soloist on Android (`arm64-v8a`)**: Bundled `Lelonio/Square` `libsq*.so` runtime in
+    `android/app/src/soloist/jniLibs/arm64-v8a/` (licenses in `android/SOLOIST_THIRD_PARTY.md`,
+    `useLegacyPackaging = true` in `android/app/build.gradle.kts`), enabled `crates/soloist`
+    (`lib.rs`, `binary.rs`, `daemon.rs`) on `("android", "aarch64")`, wired UniFFI
+    (`SoloistStatusDto`, `configure_soloist_android`, `soloist_status`, `soloist_setup`,
+    `soloist_set_enabled`, `soloist_remove` in `crates/android-core`), and added
+    `SoloistRuntime.kt`, `SoloistAudio.kt`, `SonoraViewModel.kt` + `SettingsScreen.kt` UI.
+- **External `ytmusic-rs` note**: `ytmusic-rs` uses `reqwest 0.12` + `rustls-tls` (safe from
+  Java CRL OOM), but builds its own internal `reqwest::Client` without `Ipv4FirstResolver`; on
+  dual-stack carrier IPv6 (`rmnet_data8`) it can hit `EAI_NODATA` on `googlevideo.com` until
+  upstream adds a resolver hook.
+- **Validation**:
+  - Host: `cargo fmt --all --check`, `cargo clippy -p spotifyapis -p soloist -p spotify -p sonora_android_core --all-targets -- -D warnings -A clippy::missing-const-for-thread-local`, `cargo test -p spotifyapis -p soloist -p sonora_android_core` (12/12 passed), and `cargo check -p sonora` (desktop) all pass.
+  - Android: `cargo ndk -t arm64-v8a -t x86_64 --platform 26`, `uniffi-bindgen`, `.\gradlew.bat testDebugUnitTest :app:assembleDebug` (verified `libsqlaunch.so`, `libsqc.so`, `libsqpulse.so`, `libsonora_android_core.so` in APK), and `adb -s R5CY51WZ2ZV install -r` succeeded.
+  - No tokens were printed or committed; temp token files were deleted.
 
 ## Known emulator limits
 

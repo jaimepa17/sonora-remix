@@ -131,12 +131,51 @@ impl Log for RingLogger {
             } else {
                 format!("{}", record_item.args())
             };
-            record(level, target, msg);
+            record(level, target, redact_url_queries(&msg));
         }
     }
 
     fn flush(&self) {
         #[cfg(target_os = "android")]
         self.inner.flush();
+    }
+}
+
+/// Strips `?query` suffixes from `http://` and `https://` URLs so signed tokens/IPs are not
+/// persisted in diagnostic logs.
+fn redact_url_queries(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find("https://").or_else(|| rest.find("http://")) {
+        out.push_str(&rest[..pos]);
+        let url_part = &rest[pos..];
+        let end = url_part
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | '"' | '\'' | ','))
+            .unwrap_or(url_part.len());
+        let url = &url_part[..end];
+        if let Some(q) = url.find('?') {
+            out.push_str(&url[..q]);
+        } else {
+            out.push_str(url);
+        }
+        rest = &url_part[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_url_queries;
+
+    #[test]
+    fn redacts_signed_url_queries_and_keeps_plain_text() {
+        let raw = "cannot reach url (https://rr2.googlevideo.com/videoplayback?sig=abc&ip=1.2.3.4) or https://spclient.wg.spotify.com/search?q=1";
+        let redacted = redact_url_queries(raw);
+        assert_eq!(
+            redacted,
+            "cannot reach url (https://rr2.googlevideo.com/videoplayback) or https://spclient.wg.spotify.com/search"
+        );
+        assert_eq!(redact_url_queries("plain log message"), "plain log message");
     }
 }

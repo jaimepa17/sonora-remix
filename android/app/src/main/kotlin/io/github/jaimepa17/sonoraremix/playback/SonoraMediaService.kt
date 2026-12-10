@@ -41,6 +41,7 @@ import uniffi.sonora_android_core.RepeatMode
 import uniffi.sonora_android_core.SourceKind
 import uniffi.sonora_android_core.TrackDto
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Foreground Media3 library service bridging Android media notifications, lock-screen controls,
@@ -62,6 +63,8 @@ class SonoraMediaService : MediaLibraryService() {
     private var hasAudioFocus = false
 
     private var noisyReceiverRegistered = false
+    private val browseCache = ConcurrentHashMap<String, Pair<List<TrackDto>, Int>>()
+    private val searchResultsCache = ConcurrentHashMap<String, List<TrackDto>>()
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -212,6 +215,8 @@ class SonoraMediaService : MediaLibraryService() {
                 COMMAND_GET_AUDIO_ATTRIBUTES,
                 COMMAND_GET_VOLUME,
                 COMMAND_SET_VOLUME,
+                COMMAND_SET_MEDIA_ITEM,
+                COMMAND_CHANGE_MEDIA_ITEMS,
             )
             .build()
 
@@ -366,6 +371,38 @@ class SonoraMediaService : MediaLibraryService() {
             }
             return Futures.immediateVoidFuture()
         }
+
+        override fun handleSetMediaItems(
+            mediaItems: MutableList<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long,
+        ): ListenableFuture<*> {
+            val target = mediaItems.getOrNull(startIndex.coerceAtLeast(0))
+                ?: mediaItems.firstOrNull()
+                ?: return Futures.immediateVoidFuture()
+            val cached = browseCache[target.mediaId]
+            if (cached != null) {
+                requestAudioFocus()
+                val (tracks, idx) = cached
+                dispatchCore { core ->
+                    core.playTracks(tracks, idx.toUInt())
+                }
+            } else if (target.mediaId.startsWith(MIXED_TRACK_PREFIX)) {
+                val parts = target.mediaId.removePrefix(MIXED_TRACK_PREFIX).split(":")
+                val playlistId = parts.getOrNull(0)
+                val idx = parts.getOrNull(1)?.toIntOrNull() ?: 0
+                if (playlistId != null) {
+                    requestAudioFocus()
+                    dispatchCore { core ->
+                        val tracks = core.playlistDetail(SourceKind.LOCAL, playlistId).tracks
+                        if (tracks.isNotEmpty()) {
+                            core.playTracks(tracks, idx.coerceIn(0, tracks.lastIndex).toUInt())
+                        }
+                    }
+                }
+            }
+            return Futures.immediateVoidFuture()
+        }
     }
 
     private inner class BrowseCallback : MediaLibrarySession.Callback {
@@ -396,7 +433,7 @@ class SonoraMediaService : MediaLibraryService() {
                     parentId == ROOT_ID -> listOf(
                         browsableFolderItem(
                             mediaId = RECENTS_ID,
-                            title = "Escuchados recientemente",
+                            title = "Recientes",
                             mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
                         ),
                         browsableFolderItem(
@@ -404,10 +441,22 @@ class SonoraMediaService : MediaLibraryService() {
                             title = "Playlists mixtas",
                             mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS,
                         ),
+                        browsableFolderItem(
+                            mediaId = PLAYLISTS_ID,
+                            title = "Playlists",
+                            mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS,
+                        ),
+                        browsableFolderItem(
+                            mediaId = LOCAL_SONGS_ID,
+                            title = "Música local",
+                            mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
+                        ),
                     )
 
-                    parentId == RECENTS_ID ->
-                        core.recentPlays(25u).map(::trackToBrowseItem)
+                    parentId == RECENTS_ID -> {
+                        val tracks = core.recentPlays(25u)
+                        cacheTrackItems("recents", tracks)
+                    }
 
                     parentId == MIXED_PLAYLISTS_ID ->
                         core.listMixedPlaylists().map { pl ->
@@ -419,24 +468,128 @@ class SonoraMediaService : MediaLibraryService() {
                             )
                         }
 
+                    parentId == PLAYLISTS_ID -> {
+                        val spotify = runCatching { core.libraryPlaylists(SourceKind.SPOTIFY) }.getOrDefault(emptyList())
+                        val youtube = runCatching { core.libraryPlaylists(SourceKind.YOU_TUBE) }.getOrDefault(emptyList())
+                        (spotify + youtube).map { pl ->
+                            browsableFolderItem(
+                                mediaId = "$PLAYLIST_PREFIX${pl.source.name}:${pl.id}",
+                                title = pl.name,
+                                mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS,
+                                artworkUrl = pl.coverUrl,
+                            )
+                        }
+                    }
+
+                    parentId == LOCAL_SONGS_ID -> {
+                        val tracks = runCatching { core.libraryTracks(SourceKind.LOCAL) }.getOrDefault(emptyList())
+                        cacheTrackItems("local", tracks)
+                    }
+
                     parentId.startsWith(MIXED_PLAYLIST_PREFIX) -> {
                         val playlistId = parentId.removePrefix(MIXED_PLAYLIST_PREFIX)
-                        runCatching {
+                        val tracks = runCatching {
                             core.playlistDetail(SourceKind.LOCAL, playlistId).tracks
-                        }.getOrDefault(emptyList()).map(::trackToBrowseItem)
+                        }.getOrDefault(emptyList())
+                        cacheTrackItems("mixed:$playlistId", tracks)
+                    }
+
+                    parentId.startsWith(PLAYLIST_PREFIX) -> {
+                        val raw = parentId.removePrefix(PLAYLIST_PREFIX)
+                        val sep = raw.indexOf(':')
+                        if (sep > 0) {
+                            val source = runCatching { SourceKind.valueOf(raw.substring(0, sep)) }.getOrNull()
+                            val playlistId = raw.substring(sep + 1)
+                            val tracks = if (source != null) {
+                                runCatching { core.playlistDetail(source, playlistId).tracks }.getOrDefault(emptyList())
+                            } else {
+                                emptyList()
+                            }
+                            cacheTrackItems("playlist:$raw", tracks)
+                        } else {
+                            emptyList()
+                        }
                     }
 
                     else -> emptyList()
                 }
                 LibraryResult.ofItemList(ImmutableList.copyOf(items), params)
             }
+
+        override fun onGetItem(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            mediaId: String,
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            val cached = browseCache[mediaId]
+            if (cached != null) {
+                val (tracks, idx) = cached
+                val track = tracks.getOrNull(idx)
+                if (track != null) {
+                    return Futures.immediateFuture(LibraryResult.ofItem(trackToBrowseItem(mediaId, track), null))
+                }
+            }
+            return Futures.immediateFuture(LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE))
+        }
+
+        override fun onAddMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: MutableList<MediaItem>,
+        ): ListenableFuture<MutableList<MediaItem>> = Futures.immediateFuture(mediaItems)
+
+        override fun onSearch(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<Void>> =
+            serviceScope.future(Dispatchers.IO) {
+                val tracks = runCatching { SonoraCoreHolder.core().search(query, null).tracks }
+                    .getOrDefault(emptyList())
+                searchResultsCache[query] = tracks
+                session.notifySearchResultChanged(browser, query, tracks.size, params)
+                LibraryResult.ofVoid(params)
+            }
+
+        override fun onGetSearchResult(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            val tracks = searchResultsCache[query].orEmpty()
+            val from = (page * pageSize).coerceAtMost(tracks.size)
+            val to = ((page + 1) * pageSize).coerceAtMost(tracks.size)
+            val slice = tracks.subList(from, to)
+            val items = slice.mapIndexed { offset, track ->
+                val globalIdx = from + offset
+                val mediaId = "search:${query.hashCode()}:$globalIdx"
+                browseCache[mediaId] = tracks to globalIdx
+                trackToBrowseItem(mediaId, track)
+            }
+            return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(items), params))
+        }
     }
+
+    private fun cacheTrackItems(prefix: String, tracks: List<TrackDto>): List<MediaItem> =
+        tracks.mapIndexed { idx, track ->
+            val mediaId = "$prefix:$idx"
+            browseCache[mediaId] = tracks to idx
+            trackToBrowseItem(mediaId, track)
+        }
 
     private companion object {
         const val ROOT_ID = "sonora_root"
         const val RECENTS_ID = "sonora_recents"
         const val MIXED_PLAYLISTS_ID = "sonora_mixed_playlists"
+        const val PLAYLISTS_ID = "sonora_playlists"
+        const val LOCAL_SONGS_ID = "sonora_local_songs"
         const val MIXED_PLAYLIST_PREFIX = "sonora_mixed_playlist:"
+        const val PLAYLIST_PREFIX = "sonora_playlist:"
+        const val MIXED_TRACK_PREFIX = "mixed:"
 
         fun toArtworkUri(raw: String?): Uri? =
             raw?.takeIf { it.isNotBlank() }?.let { value ->
@@ -462,7 +615,7 @@ class SonoraMediaService : MediaLibraryService() {
                 .build()
         }
 
-        fun trackToBrowseItem(track: TrackDto): MediaItem {
+        fun trackToBrowseItem(mediaId: String, track: TrackDto): MediaItem {
             val metadata = MediaMetadata.Builder()
                 .setTitle(track.title)
                 .setArtist(track.artists)
@@ -473,7 +626,7 @@ class SonoraMediaService : MediaLibraryService() {
                 .setIsPlayable(true)
                 .build()
             return MediaItem.Builder()
-                .setMediaId("track:${track.source.name}:${track.id}")
+                .setMediaId(mediaId)
                 .setMediaMetadata(metadata)
                 .build()
         }

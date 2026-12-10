@@ -1,4 +1,4 @@
-mod media;
+pub(crate) mod media;
 mod voiced;
 
 pub(super) use media::offline;

@@ -28,7 +28,6 @@ serde_json.workspace = true
 sound.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
-webpki-roots.workspace = true
 widevine.workspace = true
 
 [lints]

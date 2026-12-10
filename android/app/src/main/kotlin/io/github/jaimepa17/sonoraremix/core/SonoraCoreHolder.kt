@@ -2,6 +2,8 @@ package io.github.jaimepa17.sonoraremix.core
 
 import android.content.Context
 import io.github.jaimepa17.sonoraremix.auth.PoTokenMinter
+import io.github.jaimepa17.sonoraremix.playback.SoloistAudio
+import io.github.jaimepa17.sonoraremix.playback.SoloistRuntime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,6 +46,9 @@ object SonoraCoreHolder {
 
     private val _playback = MutableStateFlow(emptySnapshot())
     val playback: StateFlow<PlaybackSnapshot> = _playback.asStateFlow()
+
+    private val _positionMs = MutableStateFlow(0L)
+    val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
 
     private val _providers = MutableStateFlow<List<ProviderStatus>>(emptyList())
     val providers: StateFlow<List<ProviderStatus>> = _providers.asStateFlow()
@@ -95,6 +100,11 @@ object SonoraCoreHolder {
             val listener = object : StateListener {
                 override fun onPlaybackChanged(snapshot: PlaybackSnapshot) {
                     _playback.value = snapshot
+                    _positionMs.value = snapshot.positionMs.toLong().coerceAtLeast(0L)
+                }
+
+                override fun onPositionChanged(positionMs: ULong, durationMs: ULong) {
+                    _positionMs.value = positionMs.toLong().coerceAtLeast(0L)
                 }
 
                 override fun onProvidersChanged(providers: List<ProviderStatus>) {
@@ -122,6 +132,17 @@ object SonoraCoreHolder {
                 opener = opener,
             )
             coreInstance = created
+            SoloistRuntime.prepare(appContext)?.let { paths ->
+                SoloistAudio.start(paths.pcmFifo)
+                created.configureSoloistAndroid(
+                    nativeLibDir = paths.nativeLibDir,
+                    libDir = paths.libDir,
+                    caPem = paths.caPem,
+                    workDir = paths.workDir,
+                    tmpDir = paths.tmpDir,
+                    pcmFifo = paths.pcmFifo,
+                )
+            }
             _playback.value = created.playbackSnapshot()
             _providers.value = created.providerStatuses()
 
@@ -140,6 +161,10 @@ object SonoraCoreHolder {
 
     fun core(): SonoraCore =
         requireNotNull(coreInstance) { "SonoraCoreHolder must be initialized in Application.onCreate" }
+
+    fun releasePoTokenMinter() {
+        poTokenMinter?.release()
+    }
 
     private fun emptySnapshot(): PlaybackSnapshot =
         PlaybackSnapshot(

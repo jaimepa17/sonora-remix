@@ -28,6 +28,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -41,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import io.github.jaimepa17.sonoraremix.BuildConfig
 import io.github.jaimepa17.sonoraremix.ui.UpdateUiState
@@ -52,6 +54,7 @@ import uniffi.sonora_android_core.LogLevel
 import uniffi.sonora_android_core.PlaybackSnapshot
 import uniffi.sonora_android_core.ProviderStatus
 import uniffi.sonora_android_core.SafRootDto
+import uniffi.sonora_android_core.SoloistStatusDto
 import uniffi.sonora_android_core.SourceKind
 
 /**
@@ -65,10 +68,15 @@ fun SettingsScreen(
     snapshot: PlaybackSnapshot,
     logs: List<LogEntryDto>,
     updateState: UpdateUiState,
+    soloistStatus: SoloistStatusDto?,
+    soloistBusy: Boolean,
     onSignInSpotify: () -> Unit,
     onCancelSpotify: () -> Unit,
     onOpenYouTubeSignIn: () -> Unit,
     onSignOut: (SourceKind) -> Unit,
+    onSetupSoloist: (String) -> Unit,
+    onSetSoloistEnabled: (Boolean) -> Unit,
+    onRemoveSoloist: () -> Unit,
     onPickSafFolder: () -> Unit,
     onPickSafFiles: () -> Unit,
     onRemoveSafRoot: (String) -> Unit,
@@ -120,6 +128,18 @@ fun SettingsScreen(
                 onCancel = onCancelSpotify,
                 onDisconnect = { onSignOut(SourceKind.SPOTIFY) },
             )
+        }
+
+        if (soloistStatus?.supported == true) {
+            item {
+                SoloistCard(
+                    status = soloistStatus,
+                    busy = soloistBusy,
+                    onSetup = onSetupSoloist,
+                    onSetEnabled = onSetSoloistEnabled,
+                    onRemove = onRemoveSoloist,
+                )
+            }
         }
 
         item {
@@ -483,6 +503,105 @@ private fun UpdateCard(
                     OutlinedButton(onClick = onCheckUpdates) {
                         Text("Reintentar")
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SoloistCard(
+    status: SoloistStatusDto,
+    busy: Boolean,
+    onSetup: (String) -> Unit,
+    onSetEnabled: (Boolean) -> Unit,
+    onRemove: () -> Unit,
+) {
+    val uriHandler = LocalUriHandler.current
+    var apiKey by remember { mutableStateOf("") }
+    val stateLabel = when {
+        status.ready -> "Activo"
+        status.paired -> "Emparejado"
+        status.installed -> "Instalado"
+        else -> "No configurado"
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Spotify Soloist (reproductor oficial)", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = stateLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (status.ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                text = "Usa el reproductor oficial de Spotify (FLAC / 320 kbps / DJ) cuando tu cuenta rechaza las llaves nativas.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (status.version != null) {
+                val days = status.daysLeft?.let { " · $it días restantes" }.orEmpty()
+                Text(
+                    text = "Versión ${status.version}$days",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (busy) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            if (!status.paired) {
+                OutlinedButton(
+                    onClick = { uriHandler.openUri(status.dashboardUrl) },
+                    enabled = !busy,
+                ) {
+                    Text("Abrir Spotify Developer Dashboard")
+                }
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    label = { Text("Soloist API key") },
+                    singleLine = true,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    onClick = { onSetup(apiKey) },
+                    enabled = !busy && apiKey.isNotBlank(),
+                ) {
+                    Text("Descargar y activar Soloist")
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Usar Soloist para Spotify", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = status.enabled,
+                        onCheckedChange = onSetEnabled,
+                        enabled = !busy,
+                    )
+                }
+                OutlinedButton(
+                    onClick = onRemove,
+                    enabled = !busy,
+                ) {
+                    Text("Desinstalar Soloist")
                 }
             }
         }

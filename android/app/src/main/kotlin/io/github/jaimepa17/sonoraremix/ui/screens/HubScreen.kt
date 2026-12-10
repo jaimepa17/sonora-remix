@@ -30,6 +30,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -76,7 +77,7 @@ fun HubScreen(
         contentPadding = PaddingValues(vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        item {
+        item(key = "hub_header", contentType = "header") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -106,7 +107,7 @@ fun HubScreen(
         }
 
         if (!hasAnyContent && !isLoading) {
-            item {
+            item(key = "hub_empty", contentType = "empty") {
                 HubEmptyState(
                     onOpenSettings = onOpenSettings,
                     onRefresh = onRefresh,
@@ -116,7 +117,7 @@ fun HubScreen(
         }
 
         if (recentPlays.isNotEmpty()) {
-            item {
+            item(key = "hub_recent", contentType = "recent") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = "Reproducidas recientemente",
@@ -130,6 +131,7 @@ fun HubScreen(
                         itemsIndexed(
                             recentPlays,
                             key = { idx, t -> "recent:${t.source.name}:${t.id}:$idx" },
+                            contentType = { _, _ -> "recent_track" },
                         ) { idx, track ->
                             HubTrackCard(
                                 track = track,
@@ -143,7 +145,7 @@ fun HubScreen(
 
         for (section in sections) {
             if (section.shelves.isEmpty() && section.error.isNullOrBlank()) continue
-            item(key = "section_header_${section.source.name}") {
+            item(key = "section_header_${section.source.name}", contentType = "section_header") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -160,7 +162,7 @@ fun HubScreen(
             }
 
             if (!section.error.isNullOrBlank()) {
-                item(key = "section_err_${section.source.name}") {
+                item(key = "section_err_${section.source.name}", contentType = "section_error") {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
                         shape = MaterialTheme.shapes.medium,
@@ -181,6 +183,7 @@ fun HubScreen(
             items(
                 items = section.shelves,
                 key = { shelf -> "shelf_${section.source.name}_${shelf.title}" },
+                contentType = { "shelf" },
             ) { shelf ->
                 HubShelfRow(
                     shelf = shelf,
@@ -239,7 +242,7 @@ private fun HubShelfRow(
     onOpenArtist: (ArtistDto) -> Unit,
     onOpenPlaylist: (PlaylistDto) -> Unit,
 ) {
-    val shelfTracks = shelf.items.mapNotNull { it.track }
+    val shelfTracks = remember(shelf.items) { shelf.items.mapNotNull { it.track } }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
             text = hubShelfTitle(shelf.title),
@@ -252,7 +255,11 @@ private fun HubShelfRow(
         ) {
             itemsIndexed(
                 shelf.items,
-                key = { idx, item -> "card_${shelf.source.name}_${shelf.title}_$idx" },
+                key = { idx, item ->
+                    val stableId = item.track?.id ?: item.album?.id ?: item.artist?.id ?: item.playlist?.id ?: "none"
+                    "card_${shelf.source.name}_${shelf.title}_${item.kind.name}_${stableId}_$idx"
+                },
+                contentType = { _, _ -> "hub_card" },
             ) { _, item ->
                 HubCard(
                     item = item,

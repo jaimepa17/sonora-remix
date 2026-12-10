@@ -95,7 +95,7 @@ impl Build {
 pub(crate) fn archive() -> Option<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", "x86_64") => Some("soloist_release_x86_64.tar.gz"),
-        ("linux", "aarch64") => Some("soloist_release_arm64.tar.gz"),
+        ("linux", "aarch64") | ("android", "aarch64") => Some("soloist_release_arm64.tar.gz"),
         ("linux", "arm") => Some("soloist_release_arm32.tar.gz"),
         ("macos", "aarch64") => Some("soloist_release_osx_arm64.tar.gz"),
         ("windows", "x86_64") => Some("soloist_release_windows_x86_64.zip"),
@@ -113,8 +113,27 @@ pub(crate) fn path() -> PathBuf {
     store().join(program())
 }
 
-/// Hides the Windows console and uses the Nix loader when configured.
+/// Hides the Windows console and uses the Nix or Android glibc/memfd launcher when configured.
 pub(crate) fn command(program: &Path) -> Command {
+    #[cfg(target_os = "android")]
+    if let Some(rt) = super::android_runtime() {
+        let mut command = Command::new(rt.native_lib_dir.join("libsqlaunch.so"));
+        command
+            .arg(program)
+            .arg(rt.native_lib_dir.join("libsqld.so"))
+            .arg("--library-path")
+            .arg(&rt.lib_dir)
+            .arg("@BIN")
+            .current_dir(&rt.work_dir)
+            .env("GLIBC_TUNABLES", "glibc.pthread.rseq=0")
+            .env("SSL_CERT_FILE", &rt.ca_pem)
+            .env("HOME", &rt.work_dir)
+            .env("TMPDIR", &rt.tmp_dir)
+            .env("SQ_LD_PRELOAD", rt.native_lib_dir.join("libsqguard.so"))
+            .env("SQ_LD_AUDIT", rt.native_lib_dir.join("libsqaudit.so"))
+            .env("SQUARE_PCM_FIFO", &rt.pcm_fifo);
+        return command;
+    }
     #[cfg(target_os = "linux")]
     if let Some(launcher) = option_env!("SONORA_SOLOIST_LAUNCHER") {
         let mut command = Command::new(launcher);

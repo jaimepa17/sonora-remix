@@ -112,6 +112,8 @@ impl Account {
         let mut cached = self.cached.lock().unwrap();
         cached.generation += 1;
         OAuth::cancel_login(&self.config.oauth_file());
+        let redirect = self.config.redirect_uri.clone();
+        std::thread::spawn(move || spotifyapis::auth::release(&redirect));
     }
 }
 

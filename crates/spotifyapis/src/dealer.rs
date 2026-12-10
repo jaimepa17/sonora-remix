@@ -19,9 +19,7 @@ use tokio::sync::mpsc::{
 };
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
-use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message as Frame,
-};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message as Frame};
 
 use crate::{
     Session,
@@ -216,11 +214,30 @@ async fn connect(session: &Session) -> Result<Socket> {
     let (urls, token) = tokio::try_join!(session.dealer_urls(), session.access_token())?;
     for mut url in urls {
         url.query_pairs_mut().append_pair("access_token", &token);
-        if let Ok(Ok((socket, _))) = timeout(CONNECT_TIMEOUT, connect_async(url.as_str())).await {
+        if let Ok(Ok(socket)) = timeout(CONNECT_TIMEOUT, connect_ws(&url)).await {
             return Ok(socket);
         }
     }
     anyhow::bail!("cannot open Spotify Dealer WebSocket")
+}
+
+#[cfg(not(target_os = "android"))]
+async fn connect_ws(url: &reqwest::Url) -> Result<Socket> {
+    let (socket, _) = tokio_tungstenite::connect_async(url.as_str()).await?;
+    Ok(socket)
+}
+
+#[cfg(target_os = "android")]
+async fn connect_ws(url: &reqwest::Url) -> Result<Socket> {
+    let host = url.host_str().context("Spotify Dealer URL has no host")?;
+    let port = url.port_or_known_default().unwrap_or(443);
+    let tcp = net::connect_tcp(host, port).await?;
+    crate::http::initialize_tls();
+    let connector = net::tls::http1_client_config()
+        .map(|config| tokio_tungstenite::Connector::Rustls(Arc::new(config)));
+    let (socket, _) =
+        tokio_tungstenite::client_async_tls_with_config(url.as_str(), tcp, None, connector).await?;
+    Ok(socket)
 }
 
 /// One deadline covers connection setup and the two phases of the heartbeat.

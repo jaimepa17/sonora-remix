@@ -10,6 +10,8 @@ mod prefs;
 mod zeroconf;
 
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "android")]
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use anyhow::{Context as _, Result};
@@ -73,9 +75,43 @@ static SWITCH: AtomicU8 = AtomicU8::new(UNKNOWN);
 /// Cached audio-key denial state.
 static DENIED: AtomicU8 = AtomicU8::new(UNKNOWN);
 
+/// Paths and environment needed to launch Soloist under Square's glibc/memfd runtime on Android.
+#[cfg(target_os = "android")]
+#[derive(Clone, Debug)]
+pub struct AndroidRuntime {
+    pub native_lib_dir: PathBuf,
+    pub lib_dir: PathBuf,
+    pub ca_pem: PathBuf,
+    pub work_dir: PathBuf,
+    pub tmp_dir: PathBuf,
+    pub pcm_fifo: PathBuf,
+}
+
+#[cfg(target_os = "android")]
+static ANDROID: OnceLock<AndroidRuntime> = OnceLock::new();
+
+/// Registers the Android Soloist runtime paths and invalidates cached setup flags.
+#[cfg(target_os = "android")]
+pub fn configure_android(runtime: AndroidRuntime) {
+    let _ = ANDROID.set(runtime);
+    reload();
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn android_runtime() -> Option<&'static AndroidRuntime> {
+    ANDROID.get()
+}
+
 /// Checks whether Soloist supports this platform.
 pub fn supported() -> bool {
-    binary::archive().is_some()
+    #[cfg(target_os = "android")]
+    {
+        binary::archive().is_some() && android_runtime().is_some()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        binary::archive().is_some()
+    }
 }
 
 /// Checks for a binary, API key, and pairing, then caches the result.
@@ -109,6 +145,11 @@ pub fn enable(on: bool) -> Result<()> {
 /// Whether the saved Soloist pairing belongs to this Spotify account.
 pub fn set_up_for(username: &str) -> bool {
     set_up() && paired_account().is_some_and(|paired| same_account(&paired, username))
+}
+
+/// Returns the paired Spotify username if Soloist has stored credentials.
+pub fn paired_user() -> Option<String> {
+    paired_account()
 }
 
 /// Whether the paired daemon can play for this Spotify account.

@@ -288,7 +288,7 @@ async fn open_session(addresses: &[String], token: &str, device: &str) -> Result
 }
 
 async fn login(host: &str, port: u16, token: &str, device: &str) -> Result<(Socket, String)> {
-    let tcp = TcpStream::connect((host, port)).await?;
+    let tcp = net::connect_tcp(host, port).await?;
     tcp.set_nodelay(true)?;
     let mut socket = handshake(tcp).await?;
     let cpu = match std::env::consts::ARCH {
@@ -297,13 +297,7 @@ async fn login(host: &str, port: u16, token: &str, device: &str) -> Result<(Sock
         "aarch64" | "arm" => CpuFamily::Arm,
         _ => CpuFamily::Unknown,
     };
-    let os = match std::env::consts::OS {
-        "android" => Os::Android,
-        "linux" => Os::Linux,
-        "macos" => Os::Macos,
-        "windows" => Os::Windows,
-        _ => Os::Unknown,
-    };
+    let os = os();
     let packet = ClientResponseEncrypted {
         login_credentials: LoginCredentials {
             typ: AuthenticationType::SpotifyToken as i32,
@@ -655,6 +649,18 @@ fn framed(prefix: &[u8], payload: &[u8]) -> Result<Vec<u8>> {
     Ok(result)
 }
 
+fn os() -> Os {
+    match std::env::consts::OS {
+        // Android authenticates with the desktop keymaster client_id and pairs
+        // with Platform::LinuxArm, so advertising Os::Linux keeps the identity
+        // consistent with Spotify's Access Point checks.
+        "android" | "linux" => Os::Linux,
+        "macos" => Os::Macos,
+        "windows" => Os::Windows,
+        _ => Os::Unknown,
+    }
+}
+
 fn platform() -> Platform {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64" | "aarch64") => Platform::WindowsX86_64,
@@ -664,5 +670,25 @@ fn platform() -> Platform {
         (_, "x86_64") => Platform::LinuxX86_64,
         (_, "arm" | "aarch64") => Platform::LinuxArm,
         _ => Platform::LinuxX86,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn os_and_platform_stay_consistent() {
+        let current_os = os();
+        let current_platform = platform();
+        if cfg!(target_os = "android") {
+            assert_eq!(current_os, Os::Linux);
+            assert!(matches!(
+                current_platform,
+                Platform::LinuxArm | Platform::LinuxX86_64 | Platform::LinuxX86
+            ));
+        } else if cfg!(target_os = "windows") {
+            assert_eq!(current_os, Os::Windows);
+        }
     }
 }

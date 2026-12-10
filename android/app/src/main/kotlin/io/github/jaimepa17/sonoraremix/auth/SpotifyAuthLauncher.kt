@@ -12,12 +12,16 @@ object SpotifyAuthLauncher {
         val customTabs = CustomTabsIntent.Builder()
             .setShowTitle(true)
             .build()
-        customTabs.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (context !is android.app.Activity) {
+            customTabs.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
         runCatching {
             customTabs.launchUrl(context, uri)
         }.onFailure {
             val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (context !is android.app.Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
             }
             context.startActivity(fallback)
         }

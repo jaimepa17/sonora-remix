@@ -20,7 +20,12 @@ use rustls_platform_verifier::Verifier;
 
 /// The setup reqwest would build for a client with its defaults, around the shared verifier.
 /// `None` when the crypto provider refused it, which leaves clients to reqwest's own setup.
-static CONFIG: LazyLock<Option<ClientConfig>> = LazyLock::new(config);
+static CONFIG: LazyLock<Option<ClientConfig>> =
+    LazyLock::new(|| config_with_alpn(vec![b"h2".to_vec(), b"http/1.1".to_vec()]));
+
+/// The HTTP/1.1-only TLS setup for clients that cannot negotiate HTTP/2 ALPN.
+static CONFIG_HTTP1: LazyLock<Option<ClientConfig>> =
+    LazyLock::new(|| config_with_alpn(vec![b"http/1.1".to_vec()]));
 
 /// The plain client behind [`client`].
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
@@ -42,17 +47,37 @@ pub fn client() -> reqwest::Client {
 }
 
 /// Hands `builder` the shared TLS setup. It offers HTTP/2 and HTTP/1.1 the way reqwest does by
-/// default, so a builder held to HTTP/1 must not take it.
+/// default, so a builder held to HTTP/1 must use [`preconfigure_http1`] instead.
 pub fn preconfigure(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
-    match CONFIG.as_ref() {
+    preconfigure_with(builder, CONFIG.as_ref())
+}
+
+/// Hands `builder` the shared TLS setup restricted to HTTP/1.1 ALPN.
+pub fn preconfigure_http1(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    preconfigure_with(builder, CONFIG_HTTP1.as_ref())
+}
+
+fn preconfigure_with(
+    builder: reqwest::ClientBuilder,
+    config: Option<&ClientConfig>,
+) -> reqwest::ClientBuilder {
+    let builder = match config {
         Some(config) => builder.use_preconfigured_tls(config.clone()),
         None => builder,
-    }
+    };
+    #[cfg(target_os = "android")]
+    let builder = builder.dns_resolver(Arc::new(crate::android_dns::Ipv4FirstResolver));
+    builder
 }
 
 /// The shared `rustls` client configuration backed by the certificate verifier.
 pub fn client_config() -> Option<ClientConfig> {
     CONFIG.clone()
+}
+
+/// The shared `rustls` client configuration offering only `http/1.1` ALPN.
+pub fn http1_client_config() -> Option<ClientConfig> {
+    CONFIG_HTTP1.clone()
 }
 
 impl Roots {
@@ -144,7 +169,7 @@ impl ServerCertVerifier for Roots {
 }
 
 /// Builds the shared setup with the crypto provider the app installed, or ring when none is.
-fn config() -> Option<ClientConfig> {
+fn config_with_alpn(alpn_protocols: Vec<Vec<u8>>) -> Option<ClientConfig> {
     let provider = CryptoProvider::get_default()
         .cloned()
         .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
@@ -159,6 +184,23 @@ fn config() -> Option<ClientConfig> {
         .dangerous()
         .with_custom_certificate_verifier(roots)
         .with_no_client_auth();
-    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    config.alpn_protocols = alpn_protocols;
     Some(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alpn_configs_match_their_protocols() {
+        let h2 = client_config().expect("shared TLS config should build");
+        assert_eq!(
+            h2.alpn_protocols,
+            vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+        );
+
+        let http1 = http1_client_config().expect("HTTP/1.1 TLS config should build");
+        assert_eq!(http1.alpn_protocols, vec![b"http/1.1".to_vec()]);
+    }
 }

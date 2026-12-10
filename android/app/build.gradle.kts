@@ -78,10 +78,15 @@ android {
   }
 
   packaging {
+    jniLibs {
+      useLegacyPackaging = true
+    }
     resources {
       excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
   }
+
+  sourceSets["main"].jniLibs.srcDir("src/soloist/jniLibs")
 }
 
 kotlin {

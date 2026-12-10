@@ -26,6 +26,7 @@ class PoTokenMinter(
     private var loaded = false
     private var activeBinding: String? = null
     private var timeoutRunnable: Runnable? = null
+    private var idleReleaseRunnable: Runnable? = null
 
     fun mint(binding: String) {
         mainHandler.post {
@@ -36,6 +37,7 @@ class PoTokenMinter(
     fun release() {
         mainHandler.post {
             clearTimeout()
+            clearIdleRelease()
             webView?.destroy()
             webView = null
             loaded = false
@@ -46,6 +48,7 @@ class PoTokenMinter(
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun startMintOnMain(binding: String) {
+        clearIdleRelease()
         activeBinding = binding
         scheduleTimeout(binding)
 
@@ -96,6 +99,18 @@ class PoTokenMinter(
         timeoutRunnable = null
     }
 
+    private fun scheduleIdleRelease() {
+        clearIdleRelease()
+        val task = Runnable { release() }
+        idleReleaseRunnable = task
+        mainHandler.postDelayed(task, IDLE_RELEASE_MS)
+    }
+
+    private fun clearIdleRelease() {
+        idleReleaseRunnable?.let { mainHandler.removeCallbacks(it) }
+        idleReleaseRunnable = null
+    }
+
     private inner class Bridge {
         @JavascriptInterface
         fun onMinted(binding: String, token: String) {
@@ -104,6 +119,7 @@ class PoTokenMinter(
                     val resolvedBinding = activeBinding ?: binding
                     clearTimeout()
                     activeBinding = null
+                    scheduleIdleRelease()
                     onWarmChanged(true)
                     onToken(resolvedBinding, token)
                 }
@@ -126,6 +142,7 @@ class PoTokenMinter(
     private companion object {
         const val EMBED_URL = "https://www.youtube.com/embed/jNQXAC9IVRw"
         const val TIMEOUT_MS = 45_000L
+        const val IDLE_RELEASE_MS = 5 * 60 * 1000L
 
         val INJECTED_JS = """
             (function () {

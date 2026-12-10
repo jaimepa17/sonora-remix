@@ -305,6 +305,20 @@ pub struct PlaylistDetailDto {
     pub tracks: Vec<TrackDto>,
 }
 
+/// Status of Spotify's official Soloist player on this device.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct SoloistStatusDto {
+    pub supported: bool,
+    pub installed: bool,
+    pub version: Option<String>,
+    pub days_left: Option<u64>,
+    pub paired: bool,
+    pub enabled: bool,
+    pub ready: bool,
+    pub wanted: bool,
+    pub dashboard_url: String,
+}
+
 impl PlaylistDetailDto {
     /// Builds a playlist detail transfer record from `detail`.
     pub fn from_detail(detail: &PlaylistDetail, source: SourceKind) -> Self {

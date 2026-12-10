@@ -14,6 +14,6 @@ pub use models::{
     AlbumDetailDto, AlbumDto, ArtistDetailDto, ArtistDto, ArtistRefDto, AuthState, CoreError,
     HubItemDto, HubItemKind, HubSectionDto, HubShelfDto, LogEntryDto, LogLevel, LyricLineDto,
     LyricsDto, PlaybackSnapshot, PlaybackStatus, PlaylistDetailDto, PlaylistDto, ProviderStatus,
-    RepeatMode, SafRootDto, SafTrackInput, SearchResultDto, SourceKind, TrackDto,
+    RepeatMode, SafRootDto, SafTrackInput, SearchResultDto, SoloistStatusDto, SourceKind, TrackDto,
 };
 pub use runtime::SonoraCore;

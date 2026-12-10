@@ -8,11 +8,13 @@ license.workspace = true
 log.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
+tokio.workspace = true
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rustls-platform-verifier.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
+libc.workspace = true
 webpki-roots.workspace = true
 
 [lints]

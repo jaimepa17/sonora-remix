@@ -284,7 +284,7 @@ async fn request_at(
             // Repeating the same metadata read on HTTP/2 can hit the same frame budget.
             static HTTP1: OnceCell<Client> = OnceCell::const_new();
             let client = HTTP1
-                .get_or_try_init(|| async { api_client().http1_only().build() })
+                .get_or_try_init(|| async { api_client_http1().build() })
                 .await?;
             response_bytes(build(client).send().await?).await
         }
@@ -332,7 +332,15 @@ async fn response_bytes(response: Response) -> Result<Bytes> {
 }
 
 fn api_client() -> reqwest::ClientBuilder {
-    net::tls::preconfigure(Client::builder())
+    api_client_with(net::tls::preconfigure(Client::builder()))
+}
+
+fn api_client_http1() -> reqwest::ClientBuilder {
+    api_client_with(net::tls::preconfigure_http1(Client::builder())).http1_only()
+}
+
+fn api_client_with(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    builder
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(API_TIMEOUT)
@@ -372,7 +380,7 @@ pub fn media_client() -> Result<&'static Client> {
         .map_err(|error| anyhow::anyhow!("cannot build the Spotify media client: {error}"))
 }
 
-fn initialize_tls() {
+pub(crate) fn initialize_tls() {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         let _ = rustls::crypto::ring::default_provider().install_default();
     }

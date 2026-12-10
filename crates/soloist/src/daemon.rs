@@ -31,7 +31,7 @@ const RELEASE_POLL: Duration = Duration::from_millis(100);
 /// A PipeWire socket name nothing listens on. Soloist's PipeWire output fades every pause and
 /// resume, so Soloist is pointed here and falls back to its PulseAudio output, which cuts and
 /// starts cleanly and reaches PipeWire through its PulseAudio server.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const NO_PIPEWIRE: &str = "sonora-soloist-uses-pulseaudio";
 
 /// Allows only one Soloist launch or pairing to use the data folder at a time.
@@ -69,7 +69,7 @@ pub(super) async fn launch(key: &str, data: &Path, flags: &[&OsStr]) -> Result<D
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     command.env("PIPEWIRE_REMOTE", NO_PIPEWIRE);
     route(&mut command, &path).await;
     tie(&mut command);
@@ -256,14 +256,14 @@ fn ended(pid: u32, program: &Path, data: &Path) -> bool {
         .is_ok_and(|output| output.status.success())
 }
 
-/// Reads the Linux command line, converting NUL separators to spaces.
-#[cfg(target_os = "linux")]
+/// Reads the Linux/Android command line, converting NUL separators to spaces.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn command_line(pid: libc::pid_t) -> Option<String> {
     let line = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
     Some(String::from_utf8_lossy(&line).replace('\0', " "))
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
 fn command_line(pid: libc::pid_t) -> Option<String> {
     let output = std::process::Command::new("ps")
         .args(["-ww", "-p", &pid.to_string(), "-o", "command="])
@@ -283,8 +283,8 @@ fn ended(pid: u32, program: &Path, data: &Path) -> bool {
     ours && unsafe { libc::kill(pid, libc::SIGKILL) } == 0
 }
 
-/// On Linux, stop Soloist when its launching thread exits.
-#[cfg(target_os = "linux")]
+/// On Linux/Android, stop Soloist when its launching thread exits.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn tie(command: &mut Command) {
     // SAFETY: The pre-exec closure calls only async-signal-safe `prctl`.
     unsafe {
@@ -297,7 +297,7 @@ fn tie(command: &mut Command) {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn tie(_command: &mut Command) {}
 
 /// Waits for the daemon and any outstanding reaping to release the data folder.

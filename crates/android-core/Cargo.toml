@@ -31,6 +31,7 @@ music.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+soloist.workspace = true
 sound.workspace = true
 spotify.workspace = true
 storage.workspace = true

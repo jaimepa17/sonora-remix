@@ -61,6 +61,8 @@ import io.github.jaimepa17.sonoraremix.ui.screens.NowPlayingSheet
 import io.github.jaimepa17.sonoraremix.ui.screens.SearchScreen
 import io.github.jaimepa17.sonoraremix.ui.screens.SettingsScreen
 import io.github.jaimepa17.sonoraremix.ui.theme.SonoraRemixTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import uniffi.sonora_android_core.PlaybackStatus
 import uniffi.sonora_android_core.SourceKind
 import uniffi.sonora_android_core.TrackDto
@@ -85,7 +87,6 @@ fun SonoraAppRoot(
 ) {
     val destination by viewModel.selectedDestination.collectAsStateWithLifecycle()
     val snapshot by viewModel.playback.collectAsStateWithLifecycle()
-    val displayPositionMs by viewModel.displayPositionMs.collectAsStateWithLifecycle()
     val providers by viewModel.providers.collectAsStateWithLifecycle()
     val hubSections by viewModel.hubSections.collectAsStateWithLifecycle()
     val recentPlays by viewModel.recentPlays.collectAsStateWithLifecycle()
@@ -110,6 +111,8 @@ fun SonoraAppRoot(
     val pendingAddTrack by viewModel.pendingAddTrack.collectAsStateWithLifecycle()
     val logs by viewModel.logs.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val soloistStatus by viewModel.soloistStatus.collectAsStateWithLifecycle()
+    val soloistBusy by viewModel.soloistBusy.collectAsStateWithLifecycle()
 
     var showNowPlaying by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -154,7 +157,7 @@ fun SonoraAppRoot(
                             MiniPlayerBar(
                                 track = current,
                                 status = snapshot.status,
-                                positionMs = displayPositionMs,
+                                positionFlow = viewModel.displayPositionMs,
                                 durationMs = snapshot.durationMs.toLong(),
                                 onClick = { showNowPlaying = true },
                                 onTogglePlayPause = viewModel::togglePlayPause,
@@ -276,10 +279,15 @@ fun SonoraAppRoot(
                                     snapshot = snapshot,
                                     logs = logs,
                                     updateState = updateState,
+                                    soloistStatus = soloistStatus,
+                                    soloistBusy = soloistBusy,
                                     onSignInSpotify = viewModel::signInSpotify,
                                     onCancelSpotify = viewModel::cancelSpotifySignIn,
                                     onOpenYouTubeSignIn = viewModel::openYouTubeSignIn,
                                     onSignOut = viewModel::signOut,
+                                    onSetupSoloist = viewModel::setupSoloist,
+                                    onSetSoloistEnabled = viewModel::setSoloistEnabled,
+                                    onRemoveSoloist = viewModel::removeSoloist,
                                     onPickSafFolder = onPickSafFolder,
                                     onPickSafFiles = onPickSafFiles,
                                     onRemoveSafRoot = viewModel::removeSafRoot,
@@ -303,7 +311,7 @@ fun SonoraAppRoot(
     if (showNowPlaying) {
         NowPlayingSheet(
             snapshot = snapshot,
-            displayPositionMs = displayPositionMs,
+            positionFlow = viewModel.displayPositionMs,
             lyrics = lyrics,
             lyricsLoading = lyricsLoading,
             onTogglePlayPause = viewModel::togglePlayPause,
@@ -342,7 +350,7 @@ fun SonoraAppRoot(
 fun MiniPlayerBar(
     track: TrackDto,
     status: PlaybackStatus,
-    positionMs: Long,
+    positionFlow: StateFlow<Long>,
     durationMs: Long,
     onClick: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -357,15 +365,7 @@ fun MiniPlayerBar(
         tonalElevation = 4.dp,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            val progress = if (durationMs > 0L) {
-                (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-            } else {
-                0f
-            }
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            MiniPlayerProgress(positionFlow = positionFlow, durationMs = durationMs)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -442,11 +442,28 @@ private fun MiniPlayerBarPreview() {
                 trackNumber = 1u,
             ),
             status = PlaybackStatus.PLAYING,
-            positionMs = 95_000L,
+            positionFlow = MutableStateFlow(95_000L),
             durationMs = 243_000L,
             onClick = {},
             onTogglePlayPause = {},
             onNext = {},
         )
     }
+}
+
+@Composable
+private fun MiniPlayerProgress(
+    positionFlow: StateFlow<Long>,
+    durationMs: Long,
+) {
+    val positionMs by positionFlow.collectAsStateWithLifecycle()
+    val progress = if (durationMs > 0L) {
+        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    LinearProgressIndicator(
+        progress = { progress },
+        modifier = Modifier.fillMaxWidth(),
+    )
 }

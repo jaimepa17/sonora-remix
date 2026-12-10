@@ -55,7 +55,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.jaimepa17.sonoraremix.ui.components.ArtworkImage
+import kotlinx.coroutines.flow.StateFlow
 import io.github.jaimepa17.sonoraremix.ui.components.SourceBadge
 import io.github.jaimepa17.sonoraremix.ui.format.PlaybackFormatters
 import uniffi.sonora_android_core.LyricsDto
@@ -78,7 +80,7 @@ private enum class NowPlayingTab(val label: String) {
 @Composable
 fun NowPlayingSheet(
     snapshot: PlaybackSnapshot,
-    displayPositionMs: Long,
+    positionFlow: StateFlow<Long>,
     lyrics: LyricsDto?,
     lyricsLoading: Boolean,
     onTogglePlayPause: () -> Unit,
@@ -121,7 +123,7 @@ fun NowPlayingSheet(
                 NowPlayingTab.PLAYER -> {
                     PlayerTabContent(
                         snapshot = snapshot,
-                        displayPositionMs = displayPositionMs,
+                        positionFlow = positionFlow,
                         onTogglePlayPause = onTogglePlayPause,
                         onPrevious = onPrevious,
                         onNext = onNext,
@@ -145,7 +147,7 @@ fun NowPlayingSheet(
                     LyricsTabContent(
                         lyrics = lyrics,
                         isLoading = lyricsLoading,
-                        positionMs = displayPositionMs,
+                        positionFlow = positionFlow,
                         onSeekTo = onSeekTo,
                     )
                 }
@@ -157,7 +159,7 @@ fun NowPlayingSheet(
 @Composable
 private fun PlayerTabContent(
     snapshot: PlaybackSnapshot,
-    displayPositionMs: Long,
+    positionFlow: StateFlow<Long>,
     onTogglePlayPause: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
@@ -169,22 +171,6 @@ private fun PlayerTabContent(
 ) {
     val track = snapshot.currentTrack
     val durationMs = snapshot.durationMs.toLong().coerceAtLeast(0L)
-    var isDragging by remember { mutableStateOf(false) }
-    var dragRatio by remember { mutableFloatStateOf(0f) }
-
-    val sliderValue = if (isDragging) {
-        dragRatio
-    } else if (durationMs > 0L) {
-        (displayPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
-
-    val shownPosMs = if (isDragging && durationMs > 0L) {
-        (dragRatio * durationMs).toLong()
-    } else {
-        displayPositionMs
-    }
 
     Column(
         modifier = Modifier
@@ -262,36 +248,11 @@ private fun PlayerTabContent(
                 }
             }
 
-            Slider(
-                value = sliderValue,
-                onValueChange = {
-                    isDragging = true
-                    dragRatio = it
-                },
-                onValueChangeFinished = {
-                    if (durationMs > 0L) {
-                        onSeekTo((dragRatio * durationMs).toLong())
-                    }
-                    isDragging = false
-                },
-                enabled = durationMs > 0L,
-                modifier = Modifier.fillMaxWidth(),
+            PlayerProgressSection(
+                positionFlow = positionFlow,
+                durationMs = durationMs,
+                onSeekTo = onSeekTo,
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = PlaybackFormatters.formatDurationMs(shownPosMs),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = PlaybackFormatters.formatDurationMs(durationMs),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
         }
 
         Column(
@@ -459,12 +420,69 @@ private fun QueueTabContent(
 }
 
 @Composable
+private fun PlayerProgressSection(
+    positionFlow: StateFlow<Long>,
+    durationMs: Long,
+    onSeekTo: (Long) -> Unit,
+) {
+    val displayPositionMs by positionFlow.collectAsStateWithLifecycle()
+    var isDragging by remember { mutableStateOf(false) }
+    var dragRatio by remember { mutableFloatStateOf(0f) }
+
+    val sliderValue = if (isDragging) {
+        dragRatio
+    } else if (durationMs > 0L) {
+        (displayPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    val shownPosMs = if (isDragging && durationMs > 0L) {
+        (dragRatio * durationMs).toLong()
+    } else {
+        displayPositionMs
+    }
+
+    Slider(
+        value = sliderValue,
+        onValueChange = {
+            isDragging = true
+            dragRatio = it
+        },
+        onValueChangeFinished = {
+            if (durationMs > 0L) {
+                onSeekTo((dragRatio * durationMs).toLong())
+            }
+            isDragging = false
+        },
+        enabled = durationMs > 0L,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = PlaybackFormatters.formatDurationMs(shownPosMs),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = PlaybackFormatters.formatDurationMs(durationMs),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
 private fun LyricsTabContent(
     lyrics: LyricsDto?,
     isLoading: Boolean,
-    positionMs: Long,
+    positionFlow: StateFlow<Long>,
     onSeekTo: (Long) -> Unit,
 ) {
+    val positionMs by positionFlow.collectAsStateWithLifecycle()
     if (isLoading) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()

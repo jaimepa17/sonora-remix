@@ -8,6 +8,9 @@ pub trait StateListener: Send + Sync {
     /// Called whenever playback state, queue, position, or audio settings change.
     fn on_playback_changed(&self, snapshot: PlaybackSnapshot);
 
+    /// Called on lightweight playback position ticks without resending the full queue.
+    fn on_position_changed(&self, position_ms: u64, duration_ms: u64);
+
     /// Called whenever any provider's sign-in status changes.
     fn on_providers_changed(&self, providers: Vec<ProviderStatus>);
 

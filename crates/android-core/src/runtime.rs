@@ -34,12 +34,12 @@ use crate::models::{
     AlbumDetailDto, AlbumDto, ArtistDetailDto, ArtistDto, AuthState, CoreError, HubItemDto,
     HubItemKind, HubSectionDto, HubShelfDto, LogEntryDto, LogLevel, LyricsDto, PlaybackSnapshot,
     PlaybackStatus, PlaylistDetailDto, PlaylistDto, ProviderStatus, RepeatMode, SafRootDto,
-    SafTrackInput, SearchResultDto, SourceKind, TrackDto,
+    SafTrackInput, SearchResultDto, SoloistStatusDto, SourceKind, TrackDto,
 };
 use crate::saf_store::{SafStore, SafTrackEntry};
 
 const VAULT_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-const POSITION_INTERVAL: Duration = Duration::from_millis(250);
+const POSITION_INTERVAL: Duration = Duration::from_millis(1000);
 const PLAYS_SCOPE: &str = "android";
 const PLAYS_LIMIT: usize = 50;
 const DUCK_MULTIPLIER: f32 = 0.25;
@@ -52,6 +52,7 @@ struct ProvidersState {
     youtube: Option<Arc<ProviderSession>>,
     spotify_status: ProviderStatus,
     youtube_status: ProviderStatus,
+    spotify_login_gen: u64,
 }
 
 impl ProvidersState {
@@ -172,6 +173,7 @@ struct PlaybackActor {
     can_dj_next: bool,
     last_recorded: Option<(SourceKind, TrackId)>,
     current_cover: Option<String>,
+    spotify_keys_denied: bool,
 }
 
 /// Primary UniFFI entry point orchestrating Sonora's multi-source music library and audio engine.
@@ -255,6 +257,7 @@ impl SonoraCore {
                 display_name: None,
                 error: None,
             },
+            spotify_login_gen: 0,
         }));
 
         let snapshot = Arc::new(Mutex::new(PlaybackSnapshot::default()));
@@ -300,84 +303,16 @@ impl SonoraCore {
         }))
     }
 
-    /// Attempts to restore persisted Spotify and YouTube Music sessions without blocking callers.
+    /// Attempts to restore persisted Spotify and YouTube Music sessions independently,
+    /// publishing each provider as soon as its restore completes.
     pub fn restore_sessions(&self) -> Result<Vec<ProviderStatus>, CoreError> {
         let statuses = self.runtime.block_on(async {
-            let (spotify_res, youtube_res) =
-                futures::join!(self.spotify.restore(), self.youtube.restore());
-            let mut guard = self.providers.write().await;
-
-            match spotify_res {
-                Ok(Some(session)) => {
-                    let name = Some(session.profile.display_name.clone());
-                    guard.spotify = Some(Arc::new(session));
-                    guard.spotify_status = ProviderStatus {
-                        source: SourceKind::Spotify,
-                        auth_state: AuthState::SignedIn,
-                        display_name: name,
-                        error: None,
-                    };
-                }
-                Ok(None) => {
-                    guard.spotify = None;
-                    guard.spotify_status = ProviderStatus {
-                        source: SourceKind::Spotify,
-                        auth_state: AuthState::SignedOut,
-                        display_name: None,
-                        error: None,
-                    };
-                }
-                Err(error) => {
-                    guard.spotify = None;
-                    guard.spotify_status = ProviderStatus {
-                        source: SourceKind::Spotify,
-                        auth_state: AuthState::Error,
-                        display_name: None,
-                        error: Some(format!("{error:#}")),
-                    };
-                }
-            }
-
-            match youtube_res {
-                Ok(Some(session)) if session.authenticated => {
-                    let name = Some(session.profile.display_name.clone());
-                    guard.youtube = Some(Arc::new(session));
-                    guard.youtube_status = ProviderStatus {
-                        source: SourceKind::YouTube,
-                        auth_state: AuthState::SignedIn,
-                        display_name: name,
-                        error: None,
-                    };
-                }
-                Ok(_) => {
-                    guard.youtube = None;
-                    guard.youtube_status = ProviderStatus {
-                        source: SourceKind::YouTube,
-                        auth_state: AuthState::SignedOut,
-                        display_name: None,
-                        error: None,
-                    };
-                }
-                Err(error) => {
-                    guard.youtube = None;
-                    guard.youtube_status = ProviderStatus {
-                        source: SourceKind::YouTube,
-                        auth_state: AuthState::Error,
-                        display_name: None,
-                        error: Some(format!("{error:#}")),
-                    };
-                }
-            }
-
-            guard.statuses()
+            tokio::join!(
+                self.restore_one(SourceKind::Spotify, false, self.spotify.restore()),
+                self.restore_one(SourceKind::YouTube, true, self.youtube.restore()),
+            );
+            self.providers.read().await.statuses()
         });
-        let _ = self.player_tx.send(PlayerCmd::RefreshProvider {
-            source: SourceKind::Spotify,
-        });
-        let _ = self.player_tx.send(PlayerCmd::RefreshProvider {
-            source: SourceKind::YouTube,
-        });
-        self.listener.on_providers_changed(statuses.clone());
         Ok(statuses)
     }
 
@@ -390,8 +325,9 @@ impl SonoraCore {
     /// Runs Spotify's OAuth PKCE flow, notifying Kotlin via `on_auth_url` for Custom Tabs login.
     pub fn sign_in_spotify(&self) -> Result<ProviderStatus, CoreError> {
         self.runtime.block_on(async {
-            {
+            let my_gen = {
                 let mut guard = self.providers.write().await;
+                guard.spotify_login_gen = guard.spotify_login_gen.wrapping_add(1);
                 guard.spotify_status = ProviderStatus {
                     source: SourceKind::Spotify,
                     auth_state: AuthState::SigningIn,
@@ -399,7 +335,8 @@ impl SonoraCore {
                     error: None,
                 };
                 self.listener.on_providers_changed(guard.statuses());
-            }
+                guard.spotify_login_gen
+            };
 
             let listener = self.listener.clone();
             let prompt: music::PromptSink = Arc::new(move |prompt| match prompt {
@@ -415,6 +352,11 @@ impl SonoraCore {
             let outcome = self.spotify.sign_in(SignIn::Default, prompt, rx).await;
 
             let mut guard = self.providers.write().await;
+            if guard.spotify_login_gen != my_gen {
+                return Err(CoreError::message(
+                    "Spotify sign-in was superseded".to_owned(),
+                ));
+            }
             let status = match outcome {
                 Ok(session) => {
                     let status = ProviderStatus {
@@ -466,6 +408,7 @@ impl SonoraCore {
         self.spotify.abandon();
         self.runtime.block_on(async {
             let mut guard = self.providers.write().await;
+            guard.spotify_login_gen = guard.spotify_login_gen.wrapping_add(1);
             guard.spotify = None;
             guard.spotify_status = ProviderStatus {
                 source: SourceKind::Spotify,
@@ -552,6 +495,7 @@ impl SonoraCore {
                 SourceKind::Local => {}
                 SourceKind::Spotify => {
                     self.spotify.sign_out();
+                    guard.spotify_login_gen = guard.spotify_login_gen.wrapping_add(1);
                     guard.spotify = None;
                     guard.spotify_status = ProviderStatus {
                         source: SourceKind::Spotify,
@@ -793,6 +737,15 @@ impl SonoraCore {
             )
             .context("cannot decode recent plays")?;
 
+        let dj = self.runtime.block_on(async {
+            self.providers
+                .read()
+                .await
+                .spotify
+                .as_ref()
+                .and_then(|s| s.features.get::<dyn Dj>())
+        });
+        let mut stale_dj_ids = Vec::new();
         for row in mapped {
             let (
                 provider,
@@ -811,6 +764,14 @@ impl SonoraCore {
             let Some(source_kind) = SourceKind::from_track_source(&domain_source) else {
                 continue;
             };
+            if source_kind == SourceKind::Spotify
+                && dj
+                    .as_ref()
+                    .is_some_and(|dj| dj.speaks(&TrackId::from(track_id.clone())))
+            {
+                stale_dj_ids.push(track_id);
+                continue;
+            }
             if !seen.insert((source_kind, track_id.clone())) {
                 continue;
             }
@@ -841,6 +802,13 @@ impl SonoraCore {
             if rows_out.len() >= cap {
                 break;
             }
+        }
+        drop(stmt);
+        for stale_id in stale_dj_ids {
+            let _ = conn.execute(
+                "DELETE FROM plays WHERE scope = ?1 AND track_id = ?2",
+                params![PLAYS_SCOPE, stale_id],
+            );
         }
         Ok(rows_out)
     }
@@ -1251,6 +1219,131 @@ impl SonoraCore {
         let _ = self.player_tx.send(PlayerCmd::DjNextSection);
     }
 
+    /// Configures the Android glibc/memfd/FIFO runtime paths for Spotify Soloist.
+    pub fn configure_soloist_android(
+        &self,
+        native_lib_dir: String,
+        lib_dir: String,
+        ca_pem: String,
+        work_dir: String,
+        tmp_dir: String,
+        pcm_fifo: String,
+    ) {
+        #[cfg(target_os = "android")]
+        soloist::configure_android(soloist::AndroidRuntime {
+            native_lib_dir: PathBuf::from(native_lib_dir),
+            lib_dir: PathBuf::from(lib_dir),
+            ca_pem: PathBuf::from(ca_pem),
+            work_dir: PathBuf::from(work_dir),
+            tmp_dir: PathBuf::from(tmp_dir),
+            pcm_fifo: PathBuf::from(pcm_fifo),
+        });
+        #[cfg(not(target_os = "android"))]
+        let _ = (native_lib_dir, lib_dir, ca_pem, work_dir, tmp_dir, pcm_fifo);
+    }
+
+    /// Returns the current Spotify Soloist installation and pairing status.
+    pub fn soloist_status(&self) -> SoloistStatusDto {
+        let username = self.runtime.block_on(async {
+            self.providers
+                .read()
+                .await
+                .spotify
+                .as_ref()
+                .map(|s| s.profile.id.clone())
+        });
+        build_soloist_status(username.as_deref())
+    }
+
+    /// Downloads (if needed) and pairs Spotify Soloist using the user's Developer Dashboard API key.
+    pub fn soloist_setup(&self, api_key: String) -> Result<SoloistStatusDto, CoreError> {
+        let key = api_key.trim().to_owned();
+        if key.is_empty() {
+            return Err(CoreError::Message {
+                detail: "Ingresa tu API key de Spotify Soloist".to_owned(),
+            });
+        }
+        if !soloist::supported() {
+            return Err(CoreError::Message {
+                detail: "Spotify Soloist solo está disponible en dispositivos arm64".to_owned(),
+            });
+        }
+        let listener = self.listener.clone();
+        self.runtime.block_on(async move {
+            if soloist::installed().is_none() {
+                soloist::fetch().await.map_err(|e| CoreError::Message {
+                    detail: format!("No se pudo descargar Soloist: {e:#}"),
+                })?;
+            }
+            let session = {
+                let guard = self.providers.read().await;
+                guard.spotify.clone()
+            };
+            let account = session.as_ref().map(|s| s.profile.id.clone());
+            let signer: Option<soloist::Signer> = session.as_ref().map(|s| {
+                let api = s.api.clone();
+                let f: soloist::Signer = Box::new(move |pairing| {
+                    let api = api.clone();
+                    Box::pin(async move { api.pairing_code(&pairing).await })
+                });
+                f
+            });
+            let (listening_tx, _listening_rx) = tokio::sync::oneshot::channel();
+            let (manual_tx, manual_rx) = tokio::sync::oneshot::channel();
+            let toast_listener = listener.clone();
+            let manual_task = tokio::spawn(async move {
+                if manual_rx.await.is_ok() {
+                    toast_listener.on_toast(
+                        "Abre la app oficial de Spotify y selecciona 'Sonora Soloist' en Dispositivos".to_owned(),
+                    );
+                }
+            });
+            let pair_res = soloist::pair(key, account.clone(), signer, listening_tx, manual_tx).await;
+            manual_task.abort();
+            pair_res.map_err(|trouble| {
+                let detail = match trouble {
+                    soloist::Trouble::Key => "Spotify rechazó la API key de Soloist".to_owned(),
+                    soloist::Trouble::Account(other) => {
+                        format!("Soloist se emparejó con otra cuenta ({other})")
+                    }
+                    soloist::Trouble::Waited => {
+                        "Tiempo agotado esperando emparejamiento en Spotify Connect".to_owned()
+                    }
+                    soloist::Trouble::Failed(msg) => format!("Error al emparejar Soloist: {msg}"),
+                };
+                CoreError::Message { detail }
+            })?;
+            let _ = soloist::enable(true);
+            let _ = self.player_tx.send(PlayerCmd::RefreshProvider {
+                source: SourceKind::Spotify,
+            });
+            listener.on_toast("Spotify Soloist activado correctamente".to_owned());
+            Ok(build_soloist_status(account.as_deref()))
+        })
+    }
+
+    /// Enables or disables Soloist playback without removing its pairing.
+    pub fn soloist_set_enabled(&self, enabled: bool) -> Result<SoloistStatusDto, CoreError> {
+        soloist::enable(enabled).map_err(|e| CoreError::Message {
+            detail: format!("No se pudo cambiar el estado de Soloist: {e:#}"),
+        })?;
+        let _ = self.player_tx.send(PlayerCmd::RefreshProvider {
+            source: SourceKind::Spotify,
+        });
+        Ok(self.soloist_status())
+    }
+
+    /// Uninstalls Soloist binary, key, and pairing data.
+    pub fn soloist_remove(&self) -> Result<SoloistStatusDto, CoreError> {
+        soloist::remove().map_err(|e| CoreError::Message {
+            detail: format!("No se pudo desinstalar Soloist: {e:#}"),
+        })?;
+        let _ = self.player_tx.send(PlayerCmd::RefreshProvider {
+            source: SourceKind::Spotify,
+        });
+        Ok(self.soloist_status())
+    }
+
     /// Returns the latest playback state snapshot immediately.
     pub fn playback_snapshot(&self) -> PlaybackSnapshot {
         self.snapshot
@@ -1302,6 +1395,14 @@ impl SonoraCore {
 
         self.runtime.block_on(async {
             let guard = self.providers.read().await;
+            if track.source == SourceKind::Spotify
+                && let Some(id) = domain.id.as_ref()
+                && let Some(spotify) = guard.spotify.as_ref()
+                && let Some(dj) = spotify.features.get::<dyn Dj>()
+                && dj.speaks(id)
+            {
+                return Ok(None);
+            }
             let http = music::tls::client();
             let mut providers: Vec<Arc<dyn LyricsProvider>> = Vec::new();
             if track.source == SourceKind::Local {
@@ -1335,6 +1436,57 @@ impl SonoraCore {
 }
 
 impl SonoraCore {
+    async fn restore_one(
+        &self,
+        source: SourceKind,
+        require_authenticated: bool,
+        restore: impl std::future::Future<Output = Result<Option<ProviderSession>>>,
+    ) {
+        let res = restore.await;
+        let statuses = {
+            let mut guard = self.providers.write().await;
+            let state = &mut *guard;
+            let (slot, status_slot) = match source {
+                SourceKind::Spotify => (&mut state.spotify, &mut state.spotify_status),
+                SourceKind::YouTube => (&mut state.youtube, &mut state.youtube_status),
+                SourceKind::Local => return,
+            };
+            match res {
+                Ok(Some(session)) if !require_authenticated || session.authenticated => {
+                    let name = Some(session.profile.display_name.clone());
+                    *slot = Some(Arc::new(session));
+                    *status_slot = ProviderStatus {
+                        source,
+                        auth_state: AuthState::SignedIn,
+                        display_name: name,
+                        error: None,
+                    };
+                }
+                Ok(_) => {
+                    *slot = None;
+                    *status_slot = ProviderStatus {
+                        source,
+                        auth_state: AuthState::SignedOut,
+                        display_name: None,
+                        error: None,
+                    };
+                }
+                Err(error) => {
+                    *slot = None;
+                    *status_slot = ProviderStatus {
+                        source,
+                        auth_state: AuthState::Error,
+                        display_name: None,
+                        error: Some(format!("{error:#}")),
+                    };
+                }
+            }
+            guard.statuses()
+        };
+        let _ = self.player_tx.send(PlayerCmd::RefreshProvider { source });
+        self.listener.on_providers_changed(statuses);
+    }
+
     async fn require_session(&self, source: SourceKind) -> Result<Arc<ProviderSession>, CoreError> {
         self.providers
             .read()
@@ -1404,6 +1556,7 @@ impl PlaybackActor {
             can_dj_next: false,
             last_recorded: None,
             current_cover: None,
+            spotify_keys_denied: false,
         }
     }
 
@@ -1542,6 +1695,12 @@ impl PlaybackActor {
                 self.publish();
             }
             PlayerCmd::Next => {
+                if self.repeat == Repeat::One
+                    && let Some(track) = self.order.current().cloned()
+                {
+                    self.load_track(&track, Duration::ZERO, false).await;
+                    return;
+                }
                 self.advance_queue(false).await;
             }
             PlayerCmd::Previous => {
@@ -1632,6 +1791,9 @@ impl PlaybackActor {
                 }
             }
             PlayerCmd::RefreshProvider { source } => {
+                if source == SourceKind::Spotify {
+                    self.spotify_keys_denied = false;
+                }
                 if let Some((_, _, engine)) = self.engines.remove(&source) {
                     engine.stop();
                 }
@@ -1668,7 +1830,7 @@ impl PlaybackActor {
                 self.position = at;
                 self.error = None;
                 if let Some(track) = self.order.current().cloned() {
-                    self.record_play_if_new(source, &track);
+                    self.record_play_if_new(source, &track).await;
                 }
                 self.preload_next().await;
                 self.publish();
@@ -1680,7 +1842,14 @@ impl PlaybackActor {
             }
             PlaybackEvent::Position { at, .. } => {
                 self.position = at;
-                self.publish();
+                let pos_ms = u64::try_from(self.position.as_millis()).unwrap_or(u64::MAX);
+                let dur_ms = u64::try_from(self.duration.as_millis()).unwrap_or(u64::MAX);
+                {
+                    let mut snap = self.snapshot.lock().unwrap_or_else(PoisonError::into_inner);
+                    snap.position_ms = pos_ms;
+                    snap.duration_ms = dur_ms;
+                }
+                self.listener.on_position_changed(pos_ms, dur_ms);
             }
             PlaybackEvent::Seeked { at, .. } => {
                 self.position = at;
@@ -1710,16 +1879,37 @@ impl PlaybackActor {
                 }
             }
             PlaybackEvent::Unavailable { timed_out, .. } => {
-                let message = match timed_out {
-                    true => "playback timed out waiting for audio stream",
-                    false => "track is unavailable on this source",
+                let message = match (timed_out, source) {
+                    (true, _) => "playback timed out waiting for audio stream",
+                    (false, SourceKind::Spotify) => {
+                        "track is unavailable or blocked on this network"
+                    }
+                    (false, _) => "track is unavailable on this source",
                 };
                 self.fail_track(message);
             }
             PlaybackEvent::Throttled { .. } => {
                 self.fail_track("provider temporarily rate-limited playback");
             }
-            PlaybackEvent::Refused | PlaybackEvent::Gated => {
+            PlaybackEvent::Refused => {
+                if source == SourceKind::Spotify && soloist::supported() {
+                    let ready = self
+                        .providers
+                        .read()
+                        .await
+                        .spotify
+                        .as_ref()
+                        .is_some_and(|s| soloist::ready_for(&s.profile.id));
+                    if !ready {
+                        self.fail_track(
+                            "Spotify rechazó las llaves nativas. Activa Spotify Soloist en Ajustes.",
+                        );
+                        return;
+                    }
+                }
+                self.fail_track("Spotify denied native audio playback on this device");
+            }
+            PlaybackEvent::Gated => {
                 self.fail_track("account sign-in is required to stream this track");
             }
             PlaybackEvent::Unsubscribed { .. } => {
@@ -1738,6 +1928,15 @@ impl PlaybackActor {
 
     async fn advance_queue(&mut self, automatic: bool) {
         let prev_source = self.active_source.map(SourceKind::to_track_source);
+        if self.repeat == Repeat::All
+            && self.order.ahead() == 0
+            && let Some(track) = self.order.rewind()
+        {
+            let next_source = source_of(&track, prev_source.as_ref());
+            let segue = automatic && can_segue(prev_source.as_ref(), &next_source);
+            self.load_track(&track, Duration::ZERO, segue).await;
+            return;
+        }
         if let Some(track) = self.order.advance() {
             let next_source = source_of(&track, prev_source.as_ref());
             let segue = automatic && can_segue(prev_source.as_ref(), &next_source);
@@ -1745,7 +1944,7 @@ impl PlaybackActor {
             return;
         }
         if self.repeat == Repeat::All
-            && let Some(track) = self.order.reset()
+            && let Some(track) = self.order.rewind()
         {
             let next_source = source_of(&track, prev_source.as_ref());
             let segue = automatic && can_segue(prev_source.as_ref(), &next_source);
@@ -1783,6 +1982,24 @@ impl PlaybackActor {
             && let Some((_, _, prev_engine)) = self.engines.get(&prev)
         {
             prev_engine.stop();
+        }
+
+        if target_source == SourceKind::Spotify
+            && self.spotify_keys_denied
+            && let Some(_id) = track_id.provider()
+        {
+            let is_speech = self
+                .providers
+                .read()
+                .await
+                .spotify
+                .as_ref()
+                .and_then(|s| s.features.get::<dyn Dj>())
+                .is_some_and(|dj| dj.speaks(&track_id));
+            if !is_speech {
+                self.fail_track("Spotify denied native audio playback on this device");
+                return;
+            }
         }
 
         let Some((generation, _)) = self.ensure_engine(target_source).await else {
@@ -1914,7 +2131,8 @@ impl PlaybackActor {
                 .order
                 .upcoming()
                 .next()
-                .or_else(|| self.order.past().next()),
+                .or_else(|| self.order.past().next())
+                .or_else(|| self.order.current()),
             Repeat::Off => self.order.upcoming().next(),
         };
         let Some(next) = next else {
@@ -2028,10 +2246,22 @@ impl PlaybackActor {
         };
     }
 
-    fn record_play_if_new(&mut self, source: SourceKind, track: &Track) {
+    async fn record_play_if_new(&mut self, source: SourceKind, track: &Track) {
         let Some(track_id) = track.id.clone().filter(|id| !id.is_station()) else {
             return;
         };
+        if source == SourceKind::Spotify
+            && self
+                .providers
+                .read()
+                .await
+                .spotify
+                .as_ref()
+                .and_then(|s| s.features.get::<dyn Dj>())
+                .is_some_and(|dj| dj.speaks(&track_id))
+        {
+            return;
+        }
         if self.last_recorded.as_ref() == Some(&(source, track_id.clone())) {
             return;
         }
@@ -2336,6 +2566,29 @@ fn write_play_row(db: &Database, source: &TrackSource, track: &Track) -> Result<
     Ok(())
 }
 
+fn build_soloist_status(username: Option<&str>) -> SoloistStatusDto {
+    let supported = soloist::supported();
+    let build = if supported {
+        soloist::installed()
+    } else {
+        None
+    };
+    let paired = soloist::paired_user().is_some();
+    let enabled = soloist::enabled();
+    let ready = username.is_some_and(soloist::ready_for);
+    SoloistStatusDto {
+        supported,
+        installed: build.is_some(),
+        version: build.as_ref().map(|b| b.version.clone()),
+        days_left: build.as_ref().and_then(|b| b.days_left()),
+        paired,
+        enabled,
+        ready,
+        wanted: soloist::wanted(),
+        dashboard_url: soloist::DASHBOARD.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2356,6 +2609,8 @@ mod tests {
         fn on_playback_changed(&self, snapshot: PlaybackSnapshot) {
             *self.playback.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot);
         }
+
+        fn on_position_changed(&self, _position_ms: u64, _duration_ms: u64) {}
 
         fn on_providers_changed(&self, _providers: Vec<ProviderStatus>) {}
         fn on_auth_url(&self, _source: SourceKind, _url: String) {}
@@ -2462,5 +2717,33 @@ mod tests {
         let snap = core.playback_snapshot();
         assert_eq!(snap.status, PlaybackStatus::Stopped);
         assert_eq!(snap.eq_bands_db.len(), 10);
+    }
+
+    #[test]
+    fn repeat_all_rewinds_playlist_from_last_track() {
+        let make = |id: &str| Track {
+            id: Some(TrackId::from(id)),
+            name: id.to_owned(),
+            playable: true,
+            ..Track::default()
+        };
+        let mut order: Order<SourceKind> = Order::new(false);
+        let first = order
+            .start(
+                vec![make("a"), make("b"), make("c")],
+                0,
+                Some(SourceKind::Local),
+            )
+            .unwrap();
+        assert_eq!(first.name, "a");
+        assert_eq!(order.advance().unwrap().name, "b");
+        assert_eq!(order.advance().unwrap().name, "c");
+        assert_eq!(order.ahead(), 0);
+
+        let wrapped = order.rewind().unwrap();
+        assert_eq!(wrapped.name, "a");
+        assert_eq!(order.advance().unwrap().name, "b");
+        assert_eq!(order.advance().unwrap().name, "c");
+        assert_eq!(order.rewind().unwrap().name, "a");
     }
 }

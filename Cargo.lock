@@ -4784,7 +4784,6 @@ dependencies = [
  "sound",
  "tempfile",
  "tokio",
- "webpki-roots",
  "widevine",
 ]
 
@@ -4857,10 +4856,12 @@ dependencies = [
 name = "net"
 version = "0.53.0"
 dependencies = [
+ "libc",
  "log",
  "reqwest 0.13.5",
  "rustls",
  "rustls-platform-verifier",
+ "tokio",
  "webpki-roots",
 ]
 
@@ -7673,6 +7674,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "soloist",
  "sound",
  "spotify",
  "storage",

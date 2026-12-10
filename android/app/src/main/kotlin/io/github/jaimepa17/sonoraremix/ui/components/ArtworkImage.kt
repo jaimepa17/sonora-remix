@@ -10,13 +10,14 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.AsyncImage
 import java.io.File
 
 /** Renders remote or cached local track/album/playlist artwork with a clean music-note fallback. */
@@ -27,24 +28,21 @@ fun ArtworkImage(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 10.dp,
 ) {
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
     Box(
         modifier = modifier
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
         contentAlignment = Alignment.Center,
     ) {
-        if (url.isNullOrBlank()) {
-            ArtworkFallback()
-        } else {
-            val imageModel: Any = if (url.startsWith("/")) File(url) else url
-            SubcomposeAsyncImage(
+        ArtworkFallback()
+        if (!url.isNullOrBlank()) {
+            val imageModel: Any = remember(url) { if (url.startsWith("/")) File(url) else url }
+            AsyncImage(
                 model = imageModel,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
-                loading = { ArtworkFallback() },
-                error = { ArtworkFallback() },
             )
         }
     }
