@@ -354,3 +354,14 @@ opt-level = 3
 
 [profile.dev.package.rusty_aac]
 opt-level = 3
+
+# `uniffi-bindgen` builds the Android core for the host once, only to read the exported interface
+# out of it and write Kotlin. Nothing it produces runs at runtime, so it skips the debug info and
+# the optimisation `dev` gives every dependency, which made that step the longest one in the
+# Android release build.
+[profile.bindgen]
+inherits = "dev"
+debug = false
+
+[profile.bindgen.package."*"]
+opt-level = 0

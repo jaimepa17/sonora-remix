@@ -98,7 +98,9 @@ if [[ ! -f "$LIB_PATH" ]]; then
 fi
 
 echo "Generating UniFFI Kotlin bindings from $LIB_PATH"
-RUSTFLAGS="" cargo run -p sonora_android_core --features bindgen-cli --bin uniffi-bindgen -- \
+# The bindgen binary only runs once, on the build host, so `profile.bindgen` builds it without
+# optimisation or debug info instead of the optimised host build the `dev` profile would produce.
+RUSTFLAGS="" cargo run --profile bindgen -p sonora_android_core --features bindgen-cli --bin uniffi-bindgen -- \
   generate \
   --library "$LIB_PATH" \
   --language kotlin \
