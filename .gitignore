@@ -11,6 +11,7 @@ __pycache__/
 /packaging/flatpak/flatpak
 /.flatpak-builder
 /android/.gradle
+/android/.kotlin
 /android/build
 /android/app/build
 /android/local.properties

@@ -48,6 +48,36 @@ Installed on 2026-12-10:
   `%APPDATA%\Python\Python314\site-packages\clang\native`. The Windows NDK does not ship it.
 - `android/local.properties` is local and ignored; it points Gradle at the SDK.
 
+### Project-local Android skills
+
+OpenCode discovers project skills from `.opencode/skills/` at the repository root. The curated
+official set was copied from [`android/skills`](https://github.com/android/skills) at commit
+`3b5552a`:
+
+- `android-cli`
+- `android-profiler`
+- `anr-audit-and-fix`
+- `testing-setup`
+- `android-jni-security`
+- `android-permissions-security`
+- `jetpack-compose-performance`
+
+The Apache-2.0 license is kept at `.opencode/skills/android-skills-LICENSE.txt` and the source,
+update procedure and rationale are in `.opencode/skills/README.md`. `opencode.jsonc` also lists
+the directory explicitly for sessions opened at the repository root.
+
+OpenCode may need a config reload (or a server restart) to discover skill files added after the
+session started. Once registered, the skill tool reports the project path, for example:
+
+```text
+Base directory for this skill: ...\sonora\.opencode\skills\android-permissions-security
+```
+
+There is no official Google MCP server dedicated to Android app debugging. Android Studio
+supports MCP as a host for external servers, but does not expose its device/debugger tools as an
+MCP server. The official agent-first path remains Android CLI plus these skills; no third-party
+ADB MCP is installed.
+
 ### libclang
 
 The Windows NDK package does not ship `libclang.dll`, and `bindgen` in `rquickjs-sys` needs it.
@@ -97,6 +127,11 @@ Output: `android/app/build/outputs/apk/debug/app-debug.apk`.
 The native build has succeeded with both `arm64-v8a` and `x86_64` libraries and generated the
 UniFFI Kotlin bindings. The only warning is that `ktlint` is not installed, which affects
 formatting only; the generated file compiles without it.
+
+If Gradle cannot resolve `maven-central.storage-download.googleapis.com`, retry: that mirror's
+DNS can be transient on the campus Wi-Fi, and `mavenCentral()` is already configured as the next
+repository. Add `--no-configuration-cache` if AGP 9 reports a configuration-cache serialization
+error; it is a local build workaround, not a release change.
 
 Install on the emulator only:
 
@@ -273,6 +308,7 @@ Rules for this work:
 - [x] Install `libclang` (pip wheel) and start the native core build for `x86_64` and `arm64-v8a`.
 - [x] Start `medium_phone`, verify boot (`emulator-5554`, API 36, x86_64).
 - [x] Confirm emulator network baseline with the x86_64 Rust helper (DNS + TCP 443).
+- [x] Install the official Android debugging skills project-locally and verify skill discovery/CLI.
 - [ ] Build/install the debug APK on the emulator and confirm the core loads.
 - [ ] Reproduce the Rust DNS failure on the emulator; test `run-as ping` and a Rust DNS helper as
       the app UID.
