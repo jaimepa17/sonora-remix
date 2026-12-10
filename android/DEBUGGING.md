@@ -94,6 +94,10 @@ $env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot"
 
 Output: `android/app/build/outputs/apk/debug/app-debug.apk`.
 
+The native build has succeeded with both `arm64-v8a` and `x86_64` libraries and generated the
+UniFFI Kotlin bindings. The only warning is that `ktlint` is not installed, which affects
+formatting only; the generated file compiles without it.
+
 Install on the emulator only:
 
 ```powershell
