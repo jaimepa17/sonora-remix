@@ -55,7 +55,7 @@ const SILENCE: Duration = Duration::from_secs(90);
 /// app by.
 pub(crate) fn start(remote: String, account: Option<Account>) -> Arc<Connect> {
     let (connect, requests, out) = Connect::new(HERE.to_owned());
-    let http = reqwest::Client::builder()
+    let http = music::tls::preconfigure(reqwest::Client::builder())
         .connect_timeout(CONNECT)
         .read_timeout(SILENCE)
         .build()

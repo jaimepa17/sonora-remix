@@ -1,0 +1,19 @@
+[package]
+name = "net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+log.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rustls-platform-verifier.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+webpki-roots.workspace = true
+
+[lints]
+workspace = true

@@ -184,6 +184,7 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var hubJob: Job? = null
     private var lyricsJob: Job? = null
     private var detailJob: Job? = null
     private var searchJob: Job? = null
@@ -204,7 +205,10 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
 
         viewModelScope.launch {
             SonoraCoreHolder.sessionReadyEvents.collect {
-                refreshAll()
+                // The providers flow below reloads the hub and library when the restored set of
+                // signed-in sources changes; only the local lists are left to refresh here.
+                refreshRecentPlays()
+                refreshMixedAndSaf()
             }
         }
 
@@ -290,7 +294,11 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun refreshHub() {
-        viewModelScope.launch(Dispatchers.IO) {
+        hubJob?.cancel()
+        hubJob = viewModelScope.launch(Dispatchers.IO) {
+            // Coalesce the burst of refreshes that follows a restored session: the provider
+            // flow and the session-ready signal both ask for the hub within a few milliseconds.
+            delay(250L)
             _hubLoading.value = true
             runCatching { SonoraCoreHolder.core().loadHub() }
                 .onSuccess { _hubSections.value = it }

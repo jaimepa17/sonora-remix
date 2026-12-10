@@ -359,7 +359,12 @@ async fn read_chain(
         if next.is_empty() {
             break;
         }
-        anyhow::ensure!(seen.insert(next.clone()), "Spotify repeated a context page");
+        if !seen.insert(next.clone()) {
+            // Spotify closes some chains, the DJ's among them, by pointing the last page back
+            // at one already read. The rows loaded so far are the set; asking again would loop.
+            log::debug!("spotify: the context page chain repeated a page; stopping");
+            break;
+        }
         let page = resolve_page(session, context, device_id, next).await?;
         speech.extend(spoken(page.preloaded));
         children.extend(page.children);

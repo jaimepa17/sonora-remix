@@ -107,19 +107,24 @@ From Git Bash, with the SDK, NDK, LLVM, and WinLibs GCC available:
 ```bash
 export ANDROID_HOME="$LOCALAPPDATA/Android/Sdk"
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
-export LIBCLANG_PATH="/c/Program Files/LLVM/bin"
-export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="/c/.../WinLibs/mingw64/bin/x86_64-w64-mingw32-gcc.exe"
-export PATH="/c/.../WinLibs/mingw64/bin:$PATH"
+export LIBCLANG_PATH="/c/Users/jaime_luna/AppData/Roaming/Python/Python314/site-packages/clang/native"
+export WINLIBS="/c/Users/jaime_luna/AppData/Local/Microsoft/WinGet/Packages/BrechtSanders.WinLibs.POSIX.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe/mingw64/bin"
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="$WINLIBS/x86_64-w64-mingw32-gcc.exe"
+export PATH="$WINLIBS:$PATH"
 
 ./scripts/build-android-core.sh --abis "arm64-v8a x86_64"
 ```
+
+Do not let the LLVM-MinGW `x86_64-w64-mingw32-gcc` come first: it ships compiler-rt instead of
+`libgcc`, and the Windows GNU host link fails with `unable to find library -lgcc_eh`. WinLibs is
+the host linker.
 
 Then build the debug APK:
 
 ```powershell
 cd android
 $env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot"
-.\gradlew.bat :app:assembleDebug
+.\gradlew.bat :app:assembleDebug --no-configuration-cache
 ```
 
 Output: `android/app/build/outputs/apk/debug/app-debug.apk`.
@@ -249,12 +254,94 @@ Evidence gathered:
   `10.122.35.247`; routing is correct.
 - The app has `INTERNET` and `ACCESS_NETWORK_STATE` granted.
 - The published app is not debuggable (`run-as` fails).
+- On the emulator, the debug app's UID resolves DNS and pings Spotify successfully:
+  `run-as ... /system/bin/ping -c 1 accounts.spotify.com`. Executing a custom binary from
+  `/data/local/tmp` is denied by SELinux, but the system `ping` proves app-UID DNS works there.
+- On the emulator, the Rust client also restored the injected Spotify session; the next failure
+  was the hub OOM below, not DNS.
 
-The failure is therefore specific to the app/native context, not to DNS in general. The debug
-build and `run-as` are needed to test `getaddrinfo`/`ping` as the app UID and to instrument the
-reqwest client.
+The phone failure is therefore specific to the phone/native context or its network, not DNS in
+general. The debug build and `run-as` are the tools to compare the phone UID against the emulator.
 
-### 3. Cancel does not reset the Spotify state
+### 3. Signed-in Spotify hub exhausts the Java heap
+
+With the desktop Spotify refresh token injected into the debug app, the app stayed on the splash
+screen and looped in GC until:
+
+```text
+java.lang.OutOfMemoryError: Failed to allocate a 96 byte allocation ...
+  at io.github.jaimepa17.sonoraremix.ui.SonoraViewModel$refreshHub$1.invokeSuspend(SonoraViewModel.kt:295)
+```
+
+Without the token the onboarding screen renders normally. `HubSectionDto` only carries the home
+`shelves`; the Android `load_hub` was still calling `hub::load_source_library`, which fetches the
+entire saved library (tracks, albums, artists, playlists) for nothing. A large account fills the
+small Android heap while the UI builds the hub.
+
+Fix applied on this branch:
+
+- `load_hub` now calls only `hub::load_source_home_page` for Spotify and YouTube.
+- `hub_home_section` caps the result at `HUB_SHELF_LIMIT` (15) shelves and `SHELF_LIMIT` (20)
+  tracks/playlists per shelf.
+- The full library stays in the separate Library tabs, which load on demand.
+
+### 3b. The Spotify “TLS verifier” failure was an OutOfMemoryError
+
+After injecting a fresh token on 2026-12-10 Spotify signed in as `jaimeparedes2000`, but every
+Spotify request failed with:
+
+```text
+rustls_platform_verifier::verification::android: failed to verify TLS certificate:
+unexpected error: failed to call native verifier: Error
+```
+
+A temporary Kotlin probe performed a real TLS handshake and called
+`org.rustls.platformverifier.CertificateVerifier.verifyCertificateChain` directly. It returned a
+normal `VerificationResult` (`code=6`, `InvalidExtension`, expected because the probe passed an
+empty EKU list), so the AAR, class, method signature and JNI bootstrap are correct.
+
+The verifier's `Error` type hides the JNI exception, but it calls `exception_describe()` first.
+The full logcat `System.err` block showed:
+
+```text
+java.lang.OutOfMemoryError: Failed to allocate a 32 byte allocation ...
+  at sun.security.util.DerInputBuffer.getBigInteger(DerInputBuffer.java:170)
+  ...
+  at org.rustls.platformverifier.CertificateVerifier.verifyCertificateChain(SourceFile:1202)
+  at uniffi.sonora_android_core.UniffiLib.uniffi_sonora_android_core_fn_method_sonoracore_restore_sessions(Native Method)
+```
+
+The Java heap was at 191/192 MB while `restore_sessions` validated Spotify; the verifier's
+revocation check (CRL parsing) was only the allocation that crossed the limit. The real cause was
+the home feed: `YouTubeClient::home()` drains up to 8 continuation pages and returns the cumulative
+`HomeFeed`, and `load_hub` truncated it to 15 shelves × 20 items only afterwards. Two overlapping
+hub refreshes (session-ready plus the provider flow) made the spike worse and the app later died
+with `OutOfMemoryError` while Compose recomposed.
+
+The hub fix alone was not enough: a single Spotify handshake still downloaded and parsed CRLs in
+Java, and the verifier itself exhausted the 192 MB heap. The platform verifier is therefore not
+used on Android any more.
+
+Fix applied:
+
+- `crates/net/src/tls.rs` builds the Android verifier from the compiled-in Mozilla roots
+  (`webpki-roots`), using `rustls::client::WebPkiServerVerifier`. Desktop keeps
+  `rustls-platform-verifier` and the system trust store. This removes the JNI verifier and its
+  per-handshake CRL fetch from the Android path.
+- The setup lives in a leaf `net` crate so every client the Android core links can take it:
+  `spotifyapis`, `sound` streams, `soloist` downloads, YouTube cast and short-link following.
+  Reqwest 0.13 otherwise installs `rustls-platform-verifier` on any builder that does not receive
+  a preconfigured TLS config.
+- YouTube now uses `hub::load_source_home_page`, which calls `api.home_paged()` and keeps only the
+  opening page. Dropping the receiver stops the producer at its next page, so YouTube no longer
+  walks the whole feed. Spotify keeps the full `hub::load_source_home` because Made For You, and
+  with it the DJ, arrives after the opening page; the desktop hub keeps the full read too.
+- `SonoraViewModel.refreshHub` cancels the previous job and waits 250 ms, coalescing the burst of
+  refreshes after a restored session.
+- `sessionReadyEvents` no longer calls `refreshAll()`; the provider flow owns hub/library reloads,
+  while the session signal only refreshes local recent/mixed lists.
+
+### 4. Cancel does not reset the Spotify state
 
 `crates/android-core/src/runtime.rs`:
 
@@ -267,16 +354,16 @@ pub fn cancel_spotify_sign_in(&self) {
 It cancels the pending browser attempt but does not update `spotify_status` or notify
 `on_providers_changed`. The Settings screen can remain on “Iniciando sesión…” after Cancel.
 
-Fix: set the status back to `SignedOut` (or an explicit cancelled error), notify the listener,
-and refresh the provider, matching the other sign-in error paths.
+Fix applied: set the status back to `SignedOut`, notify the listener, refresh the provider, and
+treat a `SignInFailure(Cancelled)` result as `SignedOut` instead of `Error`.
 
-### 4. Release ABI gap
+### 5. Release ABI gap
 
 The published APK has `libsonora_android_core.so` only for `arm64-v8a` and `armeabi-v7a`.
 The x86_64 emulator needs a local core build. This is why the emulator uses a debug APK, not the
 release APK.
 
-### 5. Desktop credentials are available, but are a last resort
+### 6. Desktop credentials are available, but are a last resort
 
 The desktop app stores plain JSON under its local data folder:
 
@@ -302,6 +389,47 @@ Rules for this work:
 - Copying a rotating YouTube cookie jar to a second client can invalidate the other session.
 - Prefer the normal browser login once the DNS issue is fixed.
 
+### 7. Premium Spotify account is denied native audio keys
+
+After the TLS and hub fixes, Spotify signs in and the hub renders: the account is **Premium
+Familiar** (checked on Spotify's account page), the token carries the `streaming` scope, and the
+Java heap stays around 18 MB with no OOM.
+
+Playback still stops after the head file (about six seconds). The app log shows:
+
+```text
+spotify: asking the access point for an audio key
+spotify: the access point refused an audio key with code Some(1)
+playback: cannot load 69kOkLUCkxIZYexIgSG8rq: Spotify denied the audio key
+```
+
+The access-point login succeeds and the refusal is the per-track code 1 (`Denied`). It survives a
+fresh OAuth token and token rotation, so it is not scopes, TLS or the hub. Sending `Os::Android` in
+the access-point login instead of `Os::Unknown` did not change it on the x86_64 emulator, so this
+may still be an emulator/platform limitation; verify on the arm64 phone before changing the native
+player. The app writes an empty `files/sonora/accounts/spotify/soloist/denied` marker and reports
+the generic "account sign-in is required to stream this track". The desktop app's Soloist path is
+not available on this x86_64 Android build, so there is no fallback player.
+
+Next step is a product decision: either obtain the reusable access-point credential / Soloist path
+on Android, or show a specific "Spotify playback is unavailable in this build" message instead of
+a sign-in error. Login, browsing, search, the hub and the DJ detail are unaffected.
+
+### 8. Spotify DJ chain repeats its first page
+
+Tapping the DJ card failed with `cannot resolve the Spotify DJ: Spotify repeated a context page`.
+Spotify closes the DJ chain by pointing the last page back at one already read; the resolver
+treated that as an error. It now stops the chain and uses the rows already loaded. Verified on the
+emulator after the rebuild: the DJ detail opens with **60 canciones** and its track list. Playback
+still depends on the audio-key limitation above.
+
+### 9. Service, notification and MediaSession
+
+With a Spotify track selected, the media session reached `PLAYING`, the Media3 notification showed
+title, artist and the three transport actions, and `SonoraMediaService` stayed foreground in the
+background. The notification belongs to the media service (`isForeground=true`,
+`foregroundId=1001`). This part works.
+
 ## Work plan
 
 - [x] Create the `android/debug-session` branch and document the setup/findings.
@@ -309,13 +437,25 @@ Rules for this work:
 - [x] Start `medium_phone`, verify boot (`emulator-5554`, API 36, x86_64).
 - [x] Confirm emulator network baseline with the x86_64 Rust helper (DNS + TCP 443).
 - [x] Install the official Android debugging skills project-locally and verify skill discovery/CLI.
-- [ ] Build/install the debug APK on the emulator and confirm the core loads.
-- [ ] Reproduce the Rust DNS failure on the emulator; test `run-as ping` and a Rust DNS helper as
-      the app UID.
-- [ ] Fix the native DNS resolution (likely process/network binding or a custom reqwest resolver).
-- [ ] Fix `cancel_spotify_sign_in` state handling.
-- [ ] Test Spotify login on the emulator; then YouTube WebView/cookie login.
-- [ ] Test service, notifications, MediaSession, local playback and DJ on the emulator.
+- [x] Build/install the debug APK on the emulator and confirm the x86_64 core loads.
+- [x] Test app-UID DNS on the emulator (`run-as /system/bin/ping` resolves); the phone DNS failure
+      is not reproduced on the emulator yet.
+- [ ] Fix the phone-specific native DNS failure once the phone is free.
+- [x] Fix the signed-in hub OOM by loading only the home feed and bounding shelves/items.
+- [x] Fix the remaining startup heap spike by loading only the first home page and coalescing
+      hub refreshes; the Spotify TLS error was an OutOfMemoryError inside the verifier.
+- [x] Use webpki roots on Android so certificate validation never downloads or parses CRLs in
+      the Java heap; desktop keeps the platform verifier.
+- [x] Fix `cancel_spotify_sign_in` state handling.
+- [x] Restore Spotify on the emulator with a fresh token (Premium account, display name
+      `Pataconconqueso`); the old PC token was invalidated by refresh-token rotation.
+- [x] Verify Spotify login, hub, search, MediaSession, notification and foreground service on the
+      emulator.
+- [x] Fix the DJ repeated-page resolution; verified the DJ detail opens with 60 songs.
+- [ ] Fix the native Spotify audio-key denial (access point code 1) or show a specific unsupported
+      message; DJ playback depends on it. `Os::Android` alone did not change it on the emulator.
+- [ ] Verify YouTube playback again after the `net` TLS change (the earlier test passed before it).
+- [ ] Test local SAF playback and the remaining audio/Bluetooth/OEM behavior.
 - [ ] Commit the fixes and record the results here.
 - [ ] Validate auth/audio/Bluetooth/OEM behavior on the phone when it is free.
 

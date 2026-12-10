@@ -4775,16 +4775,16 @@ dependencies = [
  "image",
  "jiff",
  "log",
+ "net",
  "percent-encoding",
  "reqwest 0.13.5",
  "ring",
- "rustls",
- "rustls-platform-verifier",
  "serde",
  "serde_json",
  "sound",
  "tempfile",
  "tokio",
+ "webpki-roots",
  "widevine",
 ]
 
@@ -4851,6 +4851,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee6cda3051665f1fb8d9e08fc35c96d5a244fb1be711a03b71118828afc9a873"
 dependencies = [
  "jni-sys 0.3.1",
+]
+
+[[package]]
+name = "net"
+version = "0.53.0"
+dependencies = [
+ "log",
+ "reqwest 0.13.5",
+ "rustls",
+ "rustls-platform-verifier",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -7688,6 +7699,7 @@ dependencies = [
  "futures",
  "jiff",
  "log",
+ "net",
  "objc2-core-audio",
  "objc2-core-foundation",
  "pulseaudio",
@@ -7795,6 +7807,7 @@ dependencies = [
  "flate2",
  "futures",
  "log",
+ "net",
  "num-bigint 0.5.1",
  "percent-encoding",
  "prost",

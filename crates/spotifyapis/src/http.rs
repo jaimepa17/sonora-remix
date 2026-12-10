@@ -332,7 +332,7 @@ async fn response_bytes(response: Response) -> Result<Bytes> {
 }
 
 fn api_client() -> reqwest::ClientBuilder {
-    Client::builder()
+    net::tls::preconfigure(Client::builder())
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(API_TIMEOUT)
@@ -362,7 +362,7 @@ pub fn media_client() -> Result<&'static Client> {
     initialize_tls();
     MEDIA
         .get_or_init(|| {
-            Client::builder()
+            net::tls::preconfigure(Client::builder())
                 .https_only(true)
                 .connect_timeout(Duration::from_secs(5))
                 .read_timeout(Duration::from_secs(8))

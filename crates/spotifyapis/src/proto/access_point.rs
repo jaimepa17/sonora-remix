@@ -76,6 +76,7 @@ pub enum Os {
     Unknown = 0,
     Windows = 1,
     Macos = 2,
+    Android = 3,
     Linux = 5,
 }
 

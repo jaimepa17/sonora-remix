@@ -31,6 +31,7 @@ logic = { path = "crates/logic" }
 lyric-sources = { path = "crates/lyric-sources" }
 lyrics = { path = "crates/lyrics" }
 music = { path = "crates/music" }
+net = { path = "crates/net" }
 plex = { path = "crates/plex" }
 router = { path = "crates/router" }
 scrobble = { path = "crates/scrobble" }
@@ -45,6 +46,7 @@ tidal = { path = "crates/tidal" }
 ui = { path = "crates/ui" }
 views = { path = "crates/views" }
 webview = { path = "crates/webview" }
+webpki-roots = "1.0"
 widevine = { path = "crates/widevine" }
 youtube = { path = "crates/youtube" }
 

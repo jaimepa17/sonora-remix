@@ -429,12 +429,24 @@ impl SonoraCore {
                 }
                 Err(error) => {
                     let message = format!("{error:#}");
+                    let cancelled = error
+                        .chain()
+                        .filter_map(|cause| cause.downcast_ref::<music::SignInFailure>())
+                        .any(|failure| failure.0 == music::SignInProblem::Cancelled);
                     guard.spotify = None;
                     guard.spotify_status = ProviderStatus {
                         source: SourceKind::Spotify,
-                        auth_state: AuthState::Error,
+                        auth_state: if cancelled {
+                            AuthState::SignedOut
+                        } else {
+                            AuthState::Error
+                        },
                         display_name: None,
-                        error: Some(message.clone()),
+                        error: if cancelled {
+                            None
+                        } else {
+                            Some(message.clone())
+                        },
                     };
                     Err(CoreError::message(message))
                 }
@@ -449,9 +461,23 @@ impl SonoraCore {
         })
     }
 
-    /// Cancels an in-flight Spotify PKCE browser login.
+    /// Cancels an in-flight Spotify PKCE browser login and clears the signing-in status.
     pub fn cancel_spotify_sign_in(&self) {
         self.spotify.abandon();
+        self.runtime.block_on(async {
+            let mut guard = self.providers.write().await;
+            guard.spotify = None;
+            guard.spotify_status = ProviderStatus {
+                source: SourceKind::Spotify,
+                auth_state: AuthState::SignedOut,
+                display_name: None,
+                error: None,
+            };
+            self.listener.on_providers_changed(guard.statuses());
+        });
+        let _ = self.player_tx.send(PlayerCmd::RefreshProvider {
+            source: SourceKind::Spotify,
+        });
     }
 
     /// Signs into YouTube Music using cookies captured from the in-app WebView dialog.
@@ -583,32 +609,21 @@ impl SonoraCore {
             let spotify_fut = async {
                 let session = spotify_session?;
                 let src = TrackSource::provider("spotify");
-                let lib = hub::load_source_library(
-                    &*session.api,
-                    session.shape,
-                    src.clone(),
-                    "Spotify".to_owned(),
-                )
-                .await;
-                let home = hub::load_source_home(&*session.api, &src)
-                    .await
-                    .map_err(|error| format!("{error:#}"));
-                Some(merge_hub_section(SourceKind::Spotify, lib, home))
+                // Spotify's home is Casita plus Made For You, which is where the DJ lives, and
+                // it is small enough to read whole. YouTube is the source with many pages.
+                let home = hub::load_source_home(&*session.api, &src).await;
+                Some(hub_home_section(SourceKind::Spotify, "Spotify", src, home))
             };
             let youtube_fut = async {
                 let session = youtube_session?;
                 let src = TrackSource::provider("youtube");
-                let lib = hub::load_source_library(
-                    &*session.api,
-                    session.shape,
-                    src.clone(),
-                    "YouTube Music".to_owned(),
-                )
-                .await;
-                let home = hub::load_source_home(&*session.api, &src)
-                    .await
-                    .map_err(|error| format!("{error:#}"));
-                Some(merge_hub_section(SourceKind::YouTube, lib, home))
+                let home = hub::load_source_home_page(&*session.api, &src).await;
+                Some(hub_home_section(
+                    SourceKind::YouTube,
+                    "YouTube Music",
+                    src,
+                    home,
+                ))
             };
 
             let (sp_sec, yt_sec) = futures::join!(spotify_fut, youtube_fut);
@@ -2203,20 +2218,44 @@ async fn build_local_hub(saf_store: &SafStore, local_api: &dyn MusicApi) -> HubS
     }
 }
 
-fn merge_hub_section(
+/// Builds the Android hub section from a source's home feed only.
+///
+/// The hub DTO has no library fields: loading the full saved library here only burns memory
+/// and API calls. Keep the home shelves bounded so a large account cannot exhaust the app heap.
+fn hub_home_section(
     source: SourceKind,
-    mut section: HubSection,
-    home: Result<Vec<hub::HubShelf>, String>,
+    name: &str,
+    track_source: TrackSource,
+    home: Result<Vec<hub::HubShelf>>,
 ) -> HubSectionDto {
     match home {
-        Ok(shelves) => section.shelves.extend(shelves),
-        Err(err) => {
-            if section.error.is_none() {
-                section.error = Some(err);
+        Ok(mut shelves) => {
+            shelves.truncate(HUB_SHELF_LIMIT);
+            for shelf in &mut shelves {
+                shelf.tracks.truncate(hub::SHELF_LIMIT);
+                shelf.playlists.truncate(hub::SHELF_LIMIT);
             }
+            let section = HubSection {
+                source: track_source,
+                name: name.to_owned(),
+                playlists: Vec::new(),
+                tracks: Vec::new(),
+                albums: Vec::new(),
+                artists: Vec::new(),
+                shelves,
+                error: None,
+                albums_error: None,
+                artists_error: None,
+            };
+            HubSectionDto::from_section(&section, source)
         }
+        Err(error) => HubSectionDto {
+            source,
+            name: name.to_owned(),
+            error: Some(format!("{error:#}")),
+            shelves: Vec::new(),
+        },
     }
-    HubSectionDto::from_section(&section, source)
 }
 
 fn collect_found(out: &mut SearchResultDto, source: SourceKind, found: Found) {

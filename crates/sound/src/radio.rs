@@ -48,7 +48,7 @@ const ICY_EVERY: &str = "icy-metaint";
 /// The client every station is reached through. A station is somebody else's server, so it is
 /// sent no credentials and no cookies.
 static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
+    net::tls::preconfigure(reqwest::Client::builder())
         .connect_timeout(CONNECT)
         .read_timeout(SILENT)
         .user_agent(concat!("Sonora/", env!("CARGO_PKG_VERSION")))

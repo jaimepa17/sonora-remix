@@ -133,6 +133,25 @@ pub async fn load_source_home(
     Ok(shelves_of(home, source))
 }
 
+/// Reads only the opening page of `api`'s home feed and reduces it to playable hub shelves
+/// stamped with `source`.
+///
+/// The Android hub draws a bounded set of shelves, so walking every continuation, as `home`
+/// does, only spends memory: YouTube alone follows up to eight pages and returns the cumulative
+/// feed. Dropping the receiver stops the producer at its next page.
+pub async fn load_source_home_page(
+    api: &dyn MusicApi,
+    source: &TrackSource,
+) -> anyhow::Result<Vec<HubShelf>> {
+    let mut feed = api.home_paged().await?;
+    let home = match feed.recv().await {
+        Some(page) => page?,
+        None => HomeFeed::default(),
+    };
+    drop(feed);
+    Ok(shelves_of(home, source))
+}
+
 /// Returns the catalog shape used by the local files source.
 pub fn local_shape() -> Shape {
     Shape::Catalog(Catalog::Fixed)

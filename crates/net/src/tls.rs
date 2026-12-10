@@ -4,6 +4,9 @@
 //! parses the whole system root store each time. A client from [`client`] or [`preconfigure`]
 //! shares one verifier instead. It reads the store once, on the first handshake that needs it,
 //! rather than on whichever thread builds the client.
+//!
+//! Android builds the verifier from the compiled-in Mozilla roots: the platform verifier's Java
+//! revocation check fetches and parses CRLs, which exhausts the app's small Java heap.
 
 use std::fmt;
 use std::sync::{Arc, LazyLock, OnceLock};
@@ -12,6 +15,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
+#[cfg(not(target_os = "android"))]
 use rustls_platform_verifier::Verifier;
 
 /// The setup reqwest would build for a client with its defaults, around the shared verifier.
@@ -25,10 +29,10 @@ static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .unwrap_or_default()
 });
 
-/// The platform verifier, made the first time a handshake needs it.
+/// The certificate verifier, made the first time a handshake needs it.
 struct Roots {
     provider: Arc<CryptoProvider>,
-    verifier: OnceLock<Result<Verifier, rustls::Error>>,
+    verifier: OnceLock<Result<Arc<dyn ServerCertVerifier>, rustls::Error>>,
 }
 
 /// A client with reqwest's defaults and the shared verifier. Clones share one connection pool,
@@ -46,18 +50,44 @@ pub fn preconfigure(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     }
 }
 
-/// The shared `rustls` client configuration backed by the platform certificate verifier.
+/// The shared `rustls` client configuration backed by the certificate verifier.
 pub fn client_config() -> Option<ClientConfig> {
     CONFIG.clone()
 }
 
 impl Roots {
-    fn verifier(&self) -> Result<&Verifier, rustls::Error> {
+    fn verifier(&self) -> Result<Arc<dyn ServerCertVerifier>, rustls::Error> {
         self.verifier
-            .get_or_init(|| Verifier::new(self.provider.clone()))
-            .as_ref()
-            .map_err(Clone::clone)
+            .get_or_init(|| platform_verifier(self.provider.clone()))
+            .clone()
     }
+}
+
+/// Builds the verifier for the target.
+///
+/// Android uses the compiled-in Mozilla roots instead of the platform verifier: the Kotlin
+/// verifier downloads and parses CRLs on every handshake, which does not fit in the app's Java
+/// heap. Desktop keeps the platform verifier and its system trust store.
+#[cfg(target_os = "android")]
+fn platform_verifier(
+    provider: Arc<CryptoProvider>,
+) -> Result<Arc<dyn ServerCertVerifier>, rustls::Error> {
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
+        .build()
+        .map(|verifier| verifier as Arc<dyn ServerCertVerifier>)
+        .map_err(|error| {
+            rustls::Error::General(format!(
+                "tls: cannot build the Android root verifier: {error}"
+            ))
+        })
+}
+
+#[cfg(not(target_os = "android"))]
+fn platform_verifier(
+    provider: Arc<CryptoProvider>,
+) -> Result<Arc<dyn ServerCertVerifier>, rustls::Error> {
+    Ok(Arc::new(Verifier::new(provider)?))
 }
 
 impl fmt::Debug for Roots {

@@ -298,6 +298,7 @@ async fn login(host: &str, port: u16, token: &str, device: &str) -> Result<(Sock
         _ => CpuFamily::Unknown,
     };
     let os = match std::env::consts::OS {
+        "android" => Os::Android,
         "linux" => Os::Linux,
         "macos" => Os::Macos,
         "windows" => Os::Windows,
