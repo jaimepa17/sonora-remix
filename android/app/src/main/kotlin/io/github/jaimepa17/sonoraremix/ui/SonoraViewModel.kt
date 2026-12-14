@@ -28,11 +28,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -128,8 +132,12 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
     private val _recentPlays = MutableStateFlow<List<TrackDto>>(emptyList())
     val recentPlays: StateFlow<List<TrackDto>> = _recentPlays.asStateFlow()
 
-    private val _hubLoading = MutableStateFlow(false)
-    val hubLoading: StateFlow<Boolean> = _hubLoading.asStateFlow()
+    private val _hubLoading = MutableStateFlow(true)
+    val hubLoading: StateFlow<Boolean> = combine(
+        _hubLoading,
+        SonoraCoreHolder.sessionsRestoring,
+    ) { loading, restoring -> loading || restoring }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -240,7 +248,7 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { SonoraCoreHolder.core().cachedHub() }
                 .onSuccess { cached ->
-                    if (cached.isNotEmpty() && _hubSections.value.isEmpty()) {
+                    if (cached.any { it.shelves.isNotEmpty() } && _hubSections.value.isEmpty()) {
                         _hubSections.value = cached
                         prefetchHubArtwork(cached)
                     }
@@ -304,8 +312,12 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         viewModelScope.launch {
-            SonoraCoreHolder.providers
-                .map { list ->
+            combine(
+                SonoraCoreHolder.sessionsRestoring,
+                SonoraCoreHolder.providers,
+            ) { restoring, list -> restoring to list }
+                .filter { (restoring, _) -> !restoring }
+                .map { (_, list) ->
                     list.filter { it.authState == AuthState.SIGNED_IN }.map { it.source }.toSet()
                 }
                 .distinctUntilChanged()

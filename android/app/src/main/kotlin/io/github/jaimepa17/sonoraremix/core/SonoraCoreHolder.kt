@@ -63,6 +63,9 @@ object SonoraCoreHolder {
     private val _sessionReadyEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val sessionReadyEvents: SharedFlow<Unit> = _sessionReadyEvents.asSharedFlow()
 
+    private val _sessionsRestoring = MutableStateFlow(true)
+    val sessionsRestoring: StateFlow<Boolean> = _sessionsRestoring.asStateFlow()
+
     val isInitialized: Boolean
         get() = coreInstance != null
 
@@ -158,14 +161,18 @@ object SonoraCoreHolder {
             _providers.value = created.providerStatuses()
 
             ioScope.launch {
-                runCatching { created.restoreSessions() }
-                    .onSuccess { restored ->
-                        _providers.value = restored
-                        _sessionReadyEvents.tryEmit(Unit)
-                    }
-                    .onFailure { error ->
-                        _toastEvents.tryEmit(error.readableCoreMessage())
-                    }
+                try {
+                    runCatching { created.restoreSessions() }
+                        .onSuccess { restored ->
+                            _providers.value = restored
+                            _sessionReadyEvents.tryEmit(Unit)
+                        }
+                        .onFailure { error ->
+                            _toastEvents.tryEmit(error.readableCoreMessage())
+                        }
+                } finally {
+                    _sessionsRestoring.value = false
+                }
             }
         }
     }
