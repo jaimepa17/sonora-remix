@@ -10,3 +10,11 @@
 -keep class io.github.jaimepa17.sonoraremix.offline.DownloadWorker { *; }
 -keep class io.github.jaimepa17.sonoraremix.widget.** { *; }
 -keep class io.github.jaimepa17.sonoraremix.playback.SonoraMediaService { *; }
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep class * extends androidx.room.RoomDatabase$Callback { *; }
+-keep class androidx.work.impl.WorkDatabase_Impl { *; }
+-keep class * extends androidx.work.ListenableWorker { public <init>(...); }
+-keep class * extends androidx.startup.Initializer { *; }
+-keep class androidx.work.** { *; }
+-keep class androidx.glance.** { *; }
+-keep class androidx.datastore.preferences.protobuf.** { *; }
