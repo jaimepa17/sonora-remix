@@ -34,6 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryScrollableTabRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.jaimepa17.sonoraremix.offline.DownloadQueue
 import io.github.jaimepa17.sonoraremix.ui.LibraryTab
 import io.github.jaimepa17.sonoraremix.ui.components.ArtworkImage
 import io.github.jaimepa17.sonoraremix.ui.components.SourceBadge
@@ -77,6 +79,13 @@ fun LibraryScreen(
     onSelectSource: (SourceKind) -> Unit,
     onSelectTab: (LibraryTab) -> Unit,
     onPlayTracks: (List<TrackDto>, Int) -> Unit,
+    onPlayRadio: (TrackDto) -> Unit = {},
+    downloadedTracks: List<TrackDto> = emptyList(),
+    downloadedKeys: Set<String> = emptySet(),
+    downloadingKeys: Set<String> = emptySet(),
+    vaultDownloadsBytes: Long = 0L,
+    onDownloadTrack: (TrackDto) -> Unit = {},
+    onRemoveDownload: (TrackDto) -> Unit = {},
     onPlayNext: (TrackDto) -> Unit,
     onEnqueueTail: (TrackDto) -> Unit,
     onAddToMixedPlaylist: (TrackDto) -> Unit,
@@ -241,6 +250,11 @@ fun LibraryScreen(
                                 onPlayNext = { onPlayNext(track) },
                                 onEnqueueTail = { onEnqueueTail(track) },
                                 onAddToMixedPlaylist = { onAddToMixedPlaylist(track) },
+                                onStartRadio = { onPlayRadio(track) },
+                                isDownloaded = DownloadQueue.trackKey(track.source, track.id) in downloadedKeys,
+                                isDownloading = DownloadQueue.trackKey(track.source, track.id) in downloadingKeys,
+                                onDownload = { onDownloadTrack(track) },
+                                onRemoveDownload = { onRemoveDownload(track) },
                                 modifier = Modifier.padding(horizontal = 8.dp),
                             )
                         }
@@ -310,6 +324,67 @@ fun LibraryScreen(
                                 modifier = Modifier.clickable { onOpenPlaylist(playlist) },
                             )
                         }
+                    }
+                }
+
+                LibraryTab.DOWNLOADS -> {
+                    item {
+                        val mb = vaultDownloadsBytes / (1024L * 1024L)
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp),
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = "${downloadedTracks.size} canciones guardadas · $mb MB",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    text = if (downloadedTracks.isEmpty()) {
+                                        "Descarga álbumes, playlists o canciones de YouTube Music para escucharlas sin conexión."
+                                    } else {
+                                        "Disponibles sin conexión con carátula y letras guardadas."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (downloadedTracks.isNotEmpty()) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Button(onClick = { onPlayTracks(downloadedTracks, 0) }) {
+                                            Text("Reproducir")
+                                        }
+                                        OutlinedButton(onClick = { onPlayTracks(downloadedTracks.shuffled(), 0) }) {
+                                            Text("Aleatorio")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    itemsIndexed(
+                        downloadedTracks,
+                        key = { idx, t -> "dl_${t.source.name}_${t.id}_$idx" },
+                    ) { idx, track ->
+                        TrackRow(
+                            track = track,
+                            isPlaying = activeTrack?.id == track.id && activeTrack.source == track.source,
+                            onPlay = { onPlayTracks(downloadedTracks, idx) },
+                            onPlayNext = { onPlayNext(track) },
+                            onEnqueueTail = { onEnqueueTail(track) },
+                            onAddToMixedPlaylist = { onAddToMixedPlaylist(track) },
+                            onStartRadio = { onPlayRadio(track) },
+                            isDownloaded = true,
+                            onRemoveDownload = { onRemoveDownload(track) },
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                        )
                     }
                 }
 

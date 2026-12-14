@@ -46,6 +46,17 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import io.github.jaimepa17.sonoraremix.BuildConfig
 import io.github.jaimepa17.sonoraremix.ui.UpdateUiState
+import io.github.jaimepa17.sonoraremix.ui.theme.BrandTheme
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import io.github.jaimepa17.sonoraremix.ui.components.SourceBadge
 import io.github.jaimepa17.sonoraremix.ui.format.PlaybackFormatters
 import uniffi.sonora_android_core.AuthState
@@ -56,6 +67,7 @@ import uniffi.sonora_android_core.ProviderStatus
 import uniffi.sonora_android_core.SafRootDto
 import uniffi.sonora_android_core.SoloistStatusDto
 import uniffi.sonora_android_core.SourceKind
+import uniffi.sonora_android_core.VaultUsageDto
 
 /**
  * Settings screen managing provider authentication (Spotify PKCE, YouTube Music WebView cookies),
@@ -70,6 +82,13 @@ fun SettingsScreen(
     updateState: UpdateUiState,
     soloistStatus: SoloistStatusDto?,
     soloistBusy: Boolean,
+    brandTheme: BrandTheme,
+    dynamicArtworkColors: Boolean,
+    syncAppIcon: Boolean = true,
+    wifiOnlyDownloads: Boolean,
+    manualOfflineMode: Boolean = false,
+    isNetworkAvailable: Boolean = true,
+    vaultUsage: VaultUsageDto?,
     onSignInSpotify: () -> Unit,
     onCancelSpotify: () -> Unit,
     onOpenYouTubeSignIn: () -> Unit,
@@ -77,6 +96,13 @@ fun SettingsScreen(
     onSetupSoloist: (String) -> Unit,
     onSetSoloistEnabled: (Boolean) -> Unit,
     onRemoveSoloist: () -> Unit,
+    onSelectBrandTheme: (BrandTheme) -> Unit,
+    onSetDynamicArtworkColors: (Boolean) -> Unit,
+    onSetSyncAppIcon: (Boolean) -> Unit = {},
+    onSetWifiOnlyDownloads: (Boolean) -> Unit,
+    onSetManualOfflineMode: (Boolean) -> Unit = {},
+    onClearAudioCache: () -> Unit,
+    onClearDownloads: () -> Unit,
     onPickSafFolder: () -> Unit,
     onPickSafFiles: () -> Unit,
     onRemoveSafRoot: (String) -> Unit,
@@ -139,6 +165,174 @@ fun SettingsScreen(
                     onSetEnabled = onSetSoloistEnabled,
                     onRemove = onRemoveSoloist,
                 )
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("Apariencia", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "Tema base",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        BrandTheme.entries.forEach { theme ->
+                            val selected = theme == brandTheme
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .then(
+                                        if (selected) {
+                                            Modifier.border(
+                                                1.5.dp,
+                                                MaterialTheme.colorScheme.primary,
+                                                RoundedCornerShape(999.dp),
+                                            )
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .clickable { onSelectBrandTheme(theme) },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Spacer(
+                                        modifier = Modifier
+                                            .size(12.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(theme.previewHex)),
+                                    )
+                                    Text(
+                                        text = theme.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Color dinámico por carátula", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = "Adapta los colores del reproductor a la portada con contraste garantizado.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = dynamicArtworkColors,
+                            onCheckedChange = onSetDynamicArtworkColors,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Sincronizar ícono con el tema", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = "Cambia el ícono del launcher al elegir una paleta",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = syncAppIcon,
+                            onCheckedChange = onSetSyncAppIcon,
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("Almacenamiento y descargas", style = MaterialTheme.typography.titleMedium)
+                    val cacheMb = (vaultUsage?.cacheBytes?.toLong() ?: 0L) / (1024L * 1024L)
+                    val downloadsMb = (vaultUsage?.downloadsBytes?.toLong() ?: 0L) / (1024L * 1024L)
+                    Text(
+                        text = "Caché de audio: ${cacheMb} MB · Descargas offline: ${downloadsMb} MB",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Modo sin conexión", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = when {
+                                    manualOfflineMode -> "Activado manualmente · solo descargas y música local"
+                                    !isNetworkAvailable -> "Sin red detectada · reproduciendo contenido guardado"
+                                    else -> "YouTube Music y Local usan el Vault cifrado offline"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = manualOfflineMode,
+                            onCheckedChange = onSetManualOfflineMode,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Descargar solo con Wi-Fi", style = MaterialTheme.typography.bodyLarge)
+                        Switch(
+                            checked = wifiOnlyDownloads,
+                            onCheckedChange = onSetWifiOnlyDownloads,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(onClick = onClearAudioCache) {
+                            Text("Limpiar caché")
+                        }
+                        OutlinedButton(onClick = onClearDownloads) {
+                            Text("Borrar descargas")
+                        }
+                    }
+                }
             }
         }
 

@@ -1,7 +1,18 @@
 package io.github.jaimepa17.sonoraremix.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,6 +38,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -38,6 +50,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,10 +58,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.jaimepa17.sonoraremix.auth.YouTubeSignInDialog
 import io.github.jaimepa17.sonoraremix.ui.components.AddToMixedPlaylistSheet
@@ -61,6 +80,12 @@ import io.github.jaimepa17.sonoraremix.ui.screens.NowPlayingSheet
 import io.github.jaimepa17.sonoraremix.ui.screens.SearchScreen
 import io.github.jaimepa17.sonoraremix.ui.screens.SettingsScreen
 import io.github.jaimepa17.sonoraremix.ui.theme.SonoraRemixTheme
+import io.github.jaimepa17.sonoraremix.ui.theme.rememberArtworkColors
+import dev.chrisbanes.haze.HazeDefaults
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import uniffi.sonora_android_core.PlaybackStatus
@@ -113,9 +138,21 @@ fun SonoraAppRoot(
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val soloistStatus by viewModel.soloistStatus.collectAsStateWithLifecycle()
     val soloistBusy by viewModel.soloistBusy.collectAsStateWithLifecycle()
+    val dynamicArtworkColors by viewModel.dynamicArtworkColors.collectAsStateWithLifecycle()
+    val brandTheme by viewModel.brandTheme.collectAsStateWithLifecycle()
+    val syncAppIcon by viewModel.syncAppIcon.collectAsStateWithLifecycle()
+    val wifiOnlyDownloads by viewModel.wifiOnlyDownloads.collectAsStateWithLifecycle()
+    val vaultUsage by viewModel.vaultUsage.collectAsStateWithLifecycle()
+    val downloadedTracks by viewModel.downloadedTracks.collectAsStateWithLifecycle()
+    val downloadedKeys by viewModel.downloadedKeys.collectAsStateWithLifecycle()
+    val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
+    val manualOfflineMode by viewModel.manualOfflineMode.collectAsStateWithLifecycle()
+    val isNetworkAvailable by viewModel.isNetworkAvailable.collectAsStateWithLifecycle()
+    val effectiveOffline by viewModel.effectiveOffline.collectAsStateWithLifecycle()
 
     var showNowPlaying by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val hazeState = remember { HazeState() }
 
     LaunchedEffect(viewModel) {
         viewModel.snackbarMessages.collect { message ->
@@ -123,15 +160,20 @@ fun SonoraAppRoot(
         }
     }
 
-    BackHandler(enabled = detailState != null) {
+    BackHandler(enabled = showNowPlaying) {
+        showNowPlaying = false
+    }
+    BackHandler(enabled = !showNowPlaying && detailState != null) {
         viewModel.popDetail()
     }
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing),
-    ) {
+    @OptIn(ExperimentalSharedTransitionApi::class)
+    SharedTransitionLayout {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing),
+        ) {
         val useRail = maxWidth >= 600.dp
 
         Row(modifier = Modifier.fillMaxSize()) {
@@ -151,6 +193,62 @@ fun SonoraAppRoot(
             Scaffold(
                 modifier = Modifier.weight(1f),
                 snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                topBar = {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        if (effectiveOffline) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Sin conexión · Descargas y caché",
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                    androidx.compose.material3.TextButton(
+                                        onClick = {
+                                            viewModel.popDetail()
+                                            viewModel.selectDestination(AppDestination.LIBRARY)
+                                            viewModel.selectLibraryTab(LibraryTab.DOWNLOADS)
+                                        },
+                                    ) {
+                                        Text("Ver descargas")
+                                    }
+                                }
+                            }
+                        }
+                        if (downloadProgress.total > 0) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = "Descargando ${downloadProgress.completed + 1}/${downloadProgress.total}: ${downloadProgress.activeTitle.orEmpty()}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                    )
+                                    LinearProgressIndicator(
+                                        progress = {
+                                            ((downloadProgress.completed.toFloat()) / downloadProgress.total.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
                 bottomBar = {
                     Column {
                         snapshot.currentTrack?.let { current ->
@@ -159,9 +257,12 @@ fun SonoraAppRoot(
                                 status = snapshot.status,
                                 positionFlow = viewModel.displayPositionMs,
                                 durationMs = snapshot.durationMs.toLong(),
+                                dynamicArtworkColors = dynamicArtworkColors,
+                                hazeState = hazeState,
                                 onClick = { showNowPlaying = true },
                                 onTogglePlayPause = viewModel::togglePlayPause,
                                 onNext = viewModel::nextTrack,
+                                onPrevious = viewModel::previousTrack,
                             )
                         }
                         if (!useRail) {
@@ -182,6 +283,7 @@ fun SonoraAppRoot(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .hazeSource(state = hazeState)
                         .padding(innerPadding),
                 ) {
                     val activeDetail = detailState
@@ -200,9 +302,22 @@ fun SonoraAppRoot(
                             onRemoveFromMixedPlaylist = viewModel::removeTrackFromMixedPlaylist,
                             onRenameMixedPlaylist = viewModel::renameMixedPlaylist,
                             onOpenAlbum = { album -> viewModel.openAlbum(album.source, album.id) },
+                            onPlayRadio = viewModel::playRadio,
+                            downloadedKeys = downloadedKeys,
+                            downloadingKeys = downloadProgress.downloadingKeys,
+                            onDownloadTrack = viewModel::downloadTrack,
+                            onDownloadCollection = viewModel::downloadTracks,
+                            onRemoveDownload = viewModel::removeDownload,
                         )
                     } else {
-                        when (destination) {
+                        AnimatedContent(
+                            targetState = destination,
+                            transitionSpec = {
+                                fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                            },
+                            label = "mainDestination",
+                        ) { targetDest ->
+                            when (targetDest) {
                             AppDestination.HUB -> {
                                 HubScreen(
                                     sections = hubSections,
@@ -210,6 +325,7 @@ fun SonoraAppRoot(
                                     isLoading = hubLoading,
                                     onRefresh = viewModel::refreshAll,
                                     onPlayTracks = viewModel::playTracks,
+                                    onPlayRadio = viewModel::playRadio,
                                     onOpenAlbum = { album -> viewModel.openAlbum(album.source, album.id) },
                                     onOpenArtist = { artist -> viewModel.openArtist(artist.source, artist.id) },
                                     onOpenPlaylist = { pl ->
@@ -230,6 +346,11 @@ fun SonoraAppRoot(
                                     onFilterChange = viewModel::setSearchFilter,
                                     onSubmit = viewModel::submitSearch,
                                     onPlayTracks = viewModel::playTracks,
+                                    onPlayRadio = viewModel::playRadio,
+                                    downloadedKeys = downloadedKeys,
+                                    downloadingKeys = downloadProgress.downloadingKeys,
+                                    onDownloadTrack = viewModel::downloadTrack,
+                                    onRemoveDownload = viewModel::removeDownload,
                                     onPlayNext = viewModel::enqueueNext,
                                     onEnqueueTail = viewModel::enqueueTail,
                                     onAddToMixedPlaylist = viewModel::requestAddToMixedPlaylist,
@@ -256,6 +377,13 @@ fun SonoraAppRoot(
                                     onSelectSource = viewModel::selectLibrarySource,
                                     onSelectTab = viewModel::selectLibraryTab,
                                     onPlayTracks = viewModel::playTracks,
+                                    onPlayRadio = viewModel::playRadio,
+                                    downloadedTracks = downloadedTracks,
+                                    downloadedKeys = downloadedKeys,
+                                    downloadingKeys = downloadProgress.downloadingKeys,
+                                    vaultDownloadsBytes = vaultUsage?.downloadsBytes?.toLong() ?: 0L,
+                                    onDownloadTrack = viewModel::downloadTrack,
+                                    onRemoveDownload = viewModel::removeDownload,
                                     onPlayNext = viewModel::enqueueNext,
                                     onEnqueueTail = viewModel::enqueueTail,
                                     onAddToMixedPlaylist = viewModel::requestAddToMixedPlaylist,
@@ -281,6 +409,13 @@ fun SonoraAppRoot(
                                     updateState = updateState,
                                     soloistStatus = soloistStatus,
                                     soloistBusy = soloistBusy,
+                                    brandTheme = brandTheme,
+                                    dynamicArtworkColors = dynamicArtworkColors,
+                                    syncAppIcon = syncAppIcon,
+                                    wifiOnlyDownloads = wifiOnlyDownloads,
+                                    manualOfflineMode = manualOfflineMode,
+                                    isNetworkAvailable = isNetworkAvailable,
+                                    vaultUsage = vaultUsage,
                                     onSignInSpotify = viewModel::signInSpotify,
                                     onCancelSpotify = viewModel::cancelSpotifySignIn,
                                     onOpenYouTubeSignIn = viewModel::openYouTubeSignIn,
@@ -288,6 +423,13 @@ fun SonoraAppRoot(
                                     onSetupSoloist = viewModel::setupSoloist,
                                     onSetSoloistEnabled = viewModel::setSoloistEnabled,
                                     onRemoveSoloist = viewModel::removeSoloist,
+                                    onSelectBrandTheme = viewModel::setBrandTheme,
+                                    onSetDynamicArtworkColors = viewModel::setDynamicArtworkColors,
+                                    onSetSyncAppIcon = viewModel::setSyncAppIcon,
+                                    onSetWifiOnlyDownloads = viewModel::setWifiOnlyDownloads,
+                                    onSetManualOfflineMode = viewModel::setManualOfflineMode,
+                                    onClearAudioCache = viewModel::clearAudioCache,
+                                    onClearDownloads = viewModel::clearDownloads,
                                     onPickSafFolder = onPickSafFolder,
                                     onPickSafFiles = onPickSafFiles,
                                     onRemoveSafRoot = viewModel::removeSafRoot,
@@ -302,18 +444,24 @@ fun SonoraAppRoot(
                                 )
                             }
                         }
+                        }
                     }
                 }
             }
         }
     }
 
-    if (showNowPlaying) {
+    AnimatedVisibility(
+        visible = showNowPlaying,
+        enter = slideInVertically { it } + fadeIn(),
+        exit = slideOutVertically { it } + fadeOut(),
+    ) {
         NowPlayingSheet(
             snapshot = snapshot,
             positionFlow = viewModel.displayPositionMs,
             lyrics = lyrics,
             lyricsLoading = lyricsLoading,
+            dynamicArtworkColors = dynamicArtworkColors,
             onTogglePlayPause = viewModel::togglePlayPause,
             onPrevious = viewModel::previousTrack,
             onNext = viewModel::nextTrack,
@@ -324,8 +472,12 @@ fun SonoraAppRoot(
             onJumpToQueueIndex = viewModel::jumpToQueueIndex,
             onRemoveQueueIndex = viewModel::removeQueueIndex,
             onAddToMixedPlaylist = viewModel::requestAddToMixedPlaylist,
+            onStartRadio = viewModel::playRadio,
+            sharedTransitionScope = this@SharedTransitionLayout,
+            animatedVisibilityScope = this@AnimatedVisibility,
             onDismiss = { showNowPlaying = false },
         )
+    }
     }
 
     pendingAddTrack?.let { trackToAdd ->
@@ -352,71 +504,127 @@ fun MiniPlayerBar(
     status: PlaybackStatus,
     positionFlow: StateFlow<Long>,
     durationMs: Long,
+    dynamicArtworkColors: Boolean = true,
+    hazeState: HazeState? = null,
     onClick: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
+    onPrevious: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 4.dp,
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            MiniPlayerProgress(positionFlow = positionFlow, durationMs = durationMs)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                ArtworkImage(
-                    url = track.coverUrl,
-                    contentDescription = track.title,
-                    modifier = Modifier.size(44.dp),
-                    cornerRadius = 8.dp,
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = track.title,
-                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+    val artworkColors = rememberArtworkColors(
+        coverUrl = track.coverUrl,
+        enabled = dynamicArtworkColors,
+    )
+    val haptic = LocalHapticFeedback.current
+    val shape = RoundedCornerShape(18.dp)
+    val hazeStyle = remember(artworkColors.surfacePill) {
+        HazeDefaults.style(
+            backgroundColor = artworkColors.surfacePill.copy(alpha = 1f),
+            tint = HazeTint(artworkColors.surfacePill.copy(alpha = 0.78f)),
+            blurRadius = 20.dp,
+        )
+    }
+
+    CompositionLocalProvider(LocalContentColor provides artworkColors.onSurface) {
+        Surface(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .clip(shape)
+                .let { base ->
+                    if (hazeState != null) base.hazeEffect(state = hazeState, style = hazeStyle) else base
+                }
+                .pointerInput(track.id) {
+                    var totalDrag = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { totalDrag = 0f },
+                        onHorizontalDrag = { _, dragAmount -> totalDrag += dragAmount },
+                        onDragEnd = {
+                            if (totalDrag < -90f) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onNext()
+                            } else if (totalDrag > 90f) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onPrevious()
+                            }
+                        },
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        SourceBadge(source = track.source)
+                }
+                .clickable(onClick = onClick),
+            shape = shape,
+            color = if (hazeState != null) Color.Transparent else artworkColors.surfacePill,
+            contentColor = artworkColors.onSurface,
+            tonalElevation = 6.dp,
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ArtworkImage(
+                        url = track.coverUrl,
+                        contentDescription = track.title,
+                        modifier = Modifier.size(44.dp),
+                        cornerRadius = 10.dp,
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = track.artists,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = track.title,
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = artworkColors.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            SourceBadge(source = track.source)
+                            Text(
+                                text = track.artists,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = artworkColors.onSurfaceMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
-                }
-                IconButton(onClick = onTogglePlayPause) {
-                    if (status == PlaybackStatus.LOADING) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    } else {
+                    IconButton(onClick = onTogglePlayPause) {
+                        if (status == PlaybackStatus.LOADING) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = artworkColors.accent,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (status == PlaybackStatus.PLAYING) {
+                                    Icons.Rounded.Pause
+                                } else {
+                                    Icons.Rounded.PlayArrow
+                                },
+                                contentDescription = "Reproducir o pausar",
+                                tint = artworkColors.onSurface,
+                            )
+                        }
+                    }
+                    IconButton(onClick = onNext) {
                         Icon(
-                            imageVector = if (status == PlaybackStatus.PLAYING) {
-                                Icons.Rounded.Pause
-                            } else {
-                                Icons.Rounded.PlayArrow
-                            },
-                            contentDescription = "Reproducir o pausar",
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = "Siguiente",
+                            tint = artworkColors.onSurface,
                         )
                     }
                 }
-                IconButton(onClick = onNext) {
-                    Icon(Icons.Rounded.SkipNext, contentDescription = "Siguiente")
-                }
+                MiniPlayerProgress(
+                    positionFlow = positionFlow,
+                    durationMs = durationMs,
+                    accentColor = artworkColors.accent,
+                )
             }
         }
     }
@@ -455,6 +663,7 @@ private fun MiniPlayerBarPreview() {
 private fun MiniPlayerProgress(
     positionFlow: StateFlow<Long>,
     durationMs: Long,
+    accentColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.primary,
 ) {
     val positionMs by positionFlow.collectAsStateWithLifecycle()
     val progress = if (durationMs > 0L) {
@@ -465,5 +674,7 @@ private fun MiniPlayerProgress(
     LinearProgressIndicator(
         progress = { progress },
         modifier = Modifier.fillMaxWidth(),
+        color = accentColor,
+        trackColor = accentColor.copy(alpha = 0.22f),
     )
 }

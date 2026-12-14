@@ -1,6 +1,8 @@
 package io.github.jaimepa17.sonoraremix.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +15,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -23,6 +27,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -30,14 +35,19 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import io.github.jaimepa17.sonoraremix.ui.components.ArtworkImage
+import io.github.jaimepa17.sonoraremix.ui.components.HubLoadingSkeleton
 import io.github.jaimepa17.sonoraremix.ui.components.SourceBadge
 import io.github.jaimepa17.sonoraremix.ui.theme.SonoraRemixTheme
 import uniffi.sonora_android_core.AlbumDto
@@ -47,6 +57,7 @@ import uniffi.sonora_android_core.HubItemKind
 import uniffi.sonora_android_core.HubSectionDto
 import uniffi.sonora_android_core.HubShelfDto
 import uniffi.sonora_android_core.PlaylistDto
+import uniffi.sonora_android_core.SourceKind
 import uniffi.sonora_android_core.TrackDto
 
 private fun hubShelfTitle(raw: String): String =
@@ -64,6 +75,7 @@ fun HubScreen(
     isLoading: Boolean,
     onRefresh: () -> Unit,
     onPlayTracks: (List<TrackDto>, Int) -> Unit,
+    onPlayRadio: (TrackDto) -> Unit,
     onOpenAlbum: (AlbumDto) -> Unit,
     onOpenArtist: (ArtistDto) -> Unit,
     onOpenPlaylist: (PlaylistDto) -> Unit,
@@ -71,6 +83,10 @@ fun HubScreen(
     modifier: Modifier = Modifier,
 ) {
     val hasAnyContent = recentPlays.isNotEmpty() || sections.any { it.shelves.isNotEmpty() }
+    var selectedFilter by remember { mutableStateOf<SourceKind?>(null) }
+    val visibleSections = remember(sections, selectedFilter) {
+        if (selectedFilter == null) sections else sections.filter { it.source == selectedFilter }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -106,7 +122,11 @@ fun HubScreen(
             }
         }
 
-        if (!hasAnyContent && !isLoading) {
+        if (!hasAnyContent && isLoading) {
+            item(key = "hub_skeleton", contentType = "skeleton") {
+                HubLoadingSkeleton()
+            }
+        } else if (!hasAnyContent && !isLoading) {
             item(key = "hub_empty", contentType = "empty") {
                 HubEmptyState(
                     onOpenSettings = onOpenSettings,
@@ -116,34 +136,94 @@ fun HubScreen(
             }
         }
 
-        if (recentPlays.isNotEmpty()) {
-            item(key = "hub_recent", contentType = "recent") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Reproducidas recientemente",
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(horizontal = 20.dp),
+        if (hasAnyContent) {
+            item(key = "hub_filters", contentType = "filters") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = selectedFilter == null,
+                        onClick = { selectedFilter = null },
+                        label = { Text("Todo") },
                     )
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        itemsIndexed(
-                            recentPlays,
-                            key = { idx, t -> "recent:${t.source.name}:${t.id}:$idx" },
-                            contentType = { _, _ -> "recent_track" },
-                        ) { idx, track ->
-                            HubTrackCard(
-                                track = track,
-                                onClick = { onPlayTracks(recentPlays, idx) },
-                            )
+                    listOf(
+                        SourceKind.SPOTIFY to "Spotify",
+                        SourceKind.YOU_TUBE to "YouTube",
+                        SourceKind.LOCAL to "Local",
+                    ).forEach { (kind, label) ->
+                        FilterChip(
+                            selected = selectedFilter == kind,
+                            onClick = { selectedFilter = if (selectedFilter == kind) null else kind },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (recentPlays.isNotEmpty() && selectedFilter == null) {
+            item(key = "hub_quick_picks", contentType = "quick_picks") {
+                val quickTracks = remember(recentPlays) { recentPlays.take(6) }
+                Column(
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Acceso rápido",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    )
+                    quickTracks.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            pair.forEach { track ->
+                                val idx = recentPlays.indexOf(track).coerceAtLeast(0)
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                                        .clickable {
+                                            if (track.source != SourceKind.LOCAL) {
+                                                onPlayRadio(track)
+                                            } else {
+                                                onPlayTracks(recentPlays, idx)
+                                            }
+                                        }
+                                        .padding(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    ArtworkImage(
+                                        url = track.coverUrl,
+                                        contentDescription = track.title,
+                                        modifier = Modifier.size(44.dp),
+                                        cornerRadius = 8.dp,
+                                    )
+                                    Text(
+                                        text = track.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                            if (pair.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
                     }
                 }
             }
         }
 
-        for (section in sections) {
+        for (section in visibleSections) {
             if (section.shelves.isEmpty() && section.error.isNullOrBlank()) continue
             item(key = "section_header_${section.source.name}", contentType = "section_header") {
                 Row(
@@ -188,6 +268,7 @@ fun HubScreen(
                 HubShelfRow(
                     shelf = shelf,
                     onPlayTracks = onPlayTracks,
+                    onPlayRadio = onPlayRadio,
                     onOpenAlbum = onOpenAlbum,
                     onOpenArtist = onOpenArtist,
                     onOpenPlaylist = onOpenPlaylist,
@@ -238,11 +319,89 @@ fun HubEmptyState(
 private fun HubShelfRow(
     shelf: HubShelfDto,
     onPlayTracks: (List<TrackDto>, Int) -> Unit,
+    onPlayRadio: (TrackDto) -> Unit,
     onOpenAlbum: (AlbumDto) -> Unit,
     onOpenArtist: (ArtistDto) -> Unit,
     onOpenPlaylist: (PlaylistDto) -> Unit,
 ) {
     val shelfTracks = remember(shelf.items) { shelf.items.mapNotNull { it.track } }
+    val isQuickPicksDeck = shelf.title == "home-quick-picks" &&
+        shelfTracks.isNotEmpty() &&
+        shelfTracks.size == shelf.items.size
+    if (isQuickPicksDeck) {
+        val columns = remember(shelfTracks) { shelfTracks.chunked(4) }
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+                Text(
+                    text = hubShelfTitle(shelf.title),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    text = "Toca una canción para iniciar su radio",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                itemsIndexed(
+                    columns,
+                    key = { colIdx, _ -> "qp_col_${shelf.source.name}_$colIdx" },
+                ) { _, columnTracks ->
+                    Column(
+                        modifier = Modifier.width(276.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        columnTracks.forEach { track ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        if (track.source != SourceKind.LOCAL) {
+                                            onPlayRadio(track)
+                                        } else {
+                                            val pos = shelfTracks.indexOfFirst {
+                                                it.id == track.id && it.source == track.source
+                                            }.coerceAtLeast(0)
+                                            onPlayTracks(shelfTracks, pos)
+                                        }
+                                    }
+                                    .padding(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                ArtworkImage(
+                                    url = track.coverUrl,
+                                    contentDescription = track.title,
+                                    modifier = Modifier.size(48.dp),
+                                    cornerRadius = 8.dp,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = track.title,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = track.artists.ifBlank { "Artista desconocido" },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
             text = hubShelfTitle(shelf.title),
@@ -267,11 +426,15 @@ private fun HubShelfRow(
                         when (item.kind) {
                             HubItemKind.TRACK -> {
                                 val track = item.track ?: return@HubCard
-                                val pos = shelfTracks.indexOfFirst { it.id == track.id && it.source == track.source }
-                                if (pos >= 0) {
-                                    onPlayTracks(shelfTracks, pos)
+                                if (track.source != SourceKind.LOCAL) {
+                                    onPlayRadio(track)
                                 } else {
-                                    onPlayTracks(listOf(track), 0)
+                                    val pos = shelfTracks.indexOfFirst { it.id == track.id && it.source == track.source }
+                                    if (pos >= 0) {
+                                        onPlayTracks(shelfTracks, pos)
+                                    } else {
+                                        onPlayTracks(listOf(track), 0)
+                                    }
                                 }
                             }
 
@@ -348,9 +511,16 @@ private fun HubCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (item.subtitle.isNotBlank()) {
+        val subtitleText = item.subtitle.ifBlank {
+            when (item.kind) {
+                HubItemKind.ARTIST -> "Artista"
+                HubItemKind.ALBUM -> "Álbum"
+                else -> ""
+            }
+        }
+        if (subtitleText.isNotBlank()) {
             Text(
-                text = item.subtitle,
+                text = subtitleText,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

@@ -19,6 +19,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
@@ -46,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.jaimepa17.sonoraremix.ui.DetailUiState
+import io.github.jaimepa17.sonoraremix.offline.DownloadQueue
 import io.github.jaimepa17.sonoraremix.ui.components.ArtworkImage
 import io.github.jaimepa17.sonoraremix.ui.components.SourceBadge
 import io.github.jaimepa17.sonoraremix.ui.components.TrackRow
@@ -68,6 +71,12 @@ fun DetailScreen(
     onRemoveFromMixedPlaylist: (playlistId: String, TrackDto) -> Unit,
     onRenameMixedPlaylist: (playlistId: String, newName: String) -> Unit,
     onOpenAlbum: (AlbumDto) -> Unit,
+    onPlayRadio: (TrackDto) -> Unit = {},
+    downloadedKeys: Set<String> = emptySet(),
+    downloadingKeys: Set<String> = emptySet(),
+    onDownloadTrack: (TrackDto) -> Unit = {},
+    onDownloadCollection: (List<TrackDto>, String) -> Unit = { _, _ -> },
+    onRemoveDownload: (TrackDto) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Scaffold(
@@ -140,6 +149,12 @@ fun DetailScreen(
                     onPlayNext = onPlayNext,
                     onEnqueueTail = onEnqueueTail,
                     onAddToMixedPlaylist = onAddToMixedPlaylist,
+                    onPlayRadio = onPlayRadio,
+                    downloadedKeys = downloadedKeys,
+                    downloadingKeys = downloadingKeys,
+                    onDownloadTrack = onDownloadTrack,
+                    onDownloadCollection = onDownloadCollection,
+                    onRemoveDownload = onRemoveDownload,
                     onRemoveFromPlaylist = null,
                     trailingExtraAction = null,
                     contentPadding = innerPadding,
@@ -196,6 +211,12 @@ fun DetailScreen(
                     onPlayNext = onPlayNext,
                     onEnqueueTail = onEnqueueTail,
                     onAddToMixedPlaylist = onAddToMixedPlaylist,
+                    onPlayRadio = onPlayRadio,
+                    downloadedKeys = downloadedKeys,
+                    downloadingKeys = downloadingKeys,
+                    onDownloadTrack = onDownloadTrack,
+                    onDownloadCollection = onDownloadCollection,
+                    onRemoveDownload = onRemoveDownload,
                     onRemoveFromPlaylist = if (detail.playlist.mixed) {
                         { track -> onRemoveFromMixedPlaylist(detail.playlist.id, track) }
                     } else {
@@ -282,6 +303,11 @@ fun DetailScreen(
                                 onPlayNext = { onPlayNext(track) },
                                 onEnqueueTail = { onEnqueueTail(track) },
                                 onAddToMixedPlaylist = { onAddToMixedPlaylist(track) },
+                                onStartRadio = { onPlayRadio(track) },
+                                isDownloaded = DownloadQueue.trackKey(track.source, track.id) in downloadedKeys,
+                                isDownloading = DownloadQueue.trackKey(track.source, track.id) in downloadingKeys,
+                                onDownload = { onDownloadTrack(track) },
+                                onRemoveDownload = { onRemoveDownload(track) },
                                 modifier = Modifier.padding(horizontal = 8.dp),
                             )
                         }
@@ -343,6 +369,12 @@ private fun TrackCollectionDetailList(
     onPlayNext: (TrackDto) -> Unit,
     onEnqueueTail: (TrackDto) -> Unit,
     onAddToMixedPlaylist: (TrackDto) -> Unit,
+    onPlayRadio: (TrackDto) -> Unit = {},
+    downloadedKeys: Set<String> = emptySet(),
+    downloadingKeys: Set<String> = emptySet(),
+    onDownloadTrack: (TrackDto) -> Unit = {},
+    onDownloadCollection: (List<TrackDto>, String) -> Unit = { _, _ -> },
+    onRemoveDownload: (TrackDto) -> Unit = {},
     onRemoveFromPlaylist: ((TrackDto) -> Unit)?,
     trailingExtraAction: (@Composable () -> Unit)?,
     contentPadding: PaddingValues,
@@ -402,6 +434,35 @@ private fun TrackCollectionDetailList(
                             Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
                             Text(" Aleatorio", modifier = Modifier.padding(start = 6.dp))
                         }
+                        val downloadable = remember(tracks) {
+                            tracks.filter { it.source == SourceKind.YOU_TUBE }
+                        }
+                        if (downloadable.isNotEmpty()) {
+                            val allDone = downloadable.all {
+                                DownloadQueue.trackKey(it.source, it.id) in downloadedKeys
+                            }
+                            val anyBusy = downloadable.any {
+                                DownloadQueue.trackKey(it.source, it.id) in downloadingKeys
+                            }
+                            OutlinedButton(
+                                onClick = { onDownloadCollection(downloadable, title) },
+                                enabled = !allDone && !anyBusy,
+                            ) {
+                                Icon(
+                                    imageVector = if (allDone) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = when {
+                                        allDone -> "Descargado"
+                                        anyBusy -> "Descargando..."
+                                        else -> "Descargar"
+                                    },
+                                    modifier = Modifier.padding(start = 6.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -418,6 +479,11 @@ private fun TrackCollectionDetailList(
                 onPlayNext = { onPlayNext(track) },
                 onEnqueueTail = { onEnqueueTail(track) },
                 onAddToMixedPlaylist = { onAddToMixedPlaylist(track) },
+                onStartRadio = { onPlayRadio(track) },
+                isDownloaded = DownloadQueue.trackKey(track.source, track.id) in downloadedKeys,
+                isDownloading = DownloadQueue.trackKey(track.source, track.id) in downloadingKeys,
+                onDownload = { onDownloadTrack(track) },
+                onRemoveDownload = { onRemoveDownload(track) },
                 onRemoveFromPlaylist = onRemoveFromPlaylist?.let { cb -> { cb(track) } },
                 modifier = Modifier.padding(horizontal = 8.dp),
             )

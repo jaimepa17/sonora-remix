@@ -2,6 +2,11 @@ package io.github.jaimepa17.sonoraremix.ui
 
 import android.app.Application
 import android.content.ComponentName
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -12,6 +17,7 @@ import io.github.jaimepa17.sonoraremix.BuildConfig
 import io.github.jaimepa17.sonoraremix.core.SonoraCoreHolder
 import io.github.jaimepa17.sonoraremix.core.readableCoreMessage
 import io.github.jaimepa17.sonoraremix.local.SafLibraryImporter
+import io.github.jaimepa17.sonoraremix.offline.DownloadProgress
 import io.github.jaimepa17.sonoraremix.playback.SonoraMediaService
 import io.github.jaimepa17.sonoraremix.update.ReleaseUpdate
 import io.github.jaimepa17.sonoraremix.update.UpdateManager
@@ -50,6 +56,12 @@ import uniffi.sonora_android_core.SearchResultDto
 import uniffi.sonora_android_core.SoloistStatusDto
 import uniffi.sonora_android_core.SourceKind
 import uniffi.sonora_android_core.TrackDto
+import uniffi.sonora_android_core.VaultUsageDto
+import io.github.jaimepa17.sonoraremix.offline.DownloadQueue
+import io.github.jaimepa17.sonoraremix.shortcuts.SonoraShortcuts
+import io.github.jaimepa17.sonoraremix.ui.theme.AppearancePrefs
+import io.github.jaimepa17.sonoraremix.ui.theme.BrandTheme
+import io.github.jaimepa17.sonoraremix.widget.SonoraGlanceWidget
 
 enum class AppDestination(val label: String) {
     HUB("Inicio"),
@@ -64,6 +76,7 @@ enum class LibraryTab(val label: String) {
     ARTISTS("Artistas"),
     PLAYLISTS("Playlists"),
     MIXED("Mixtas"),
+    DOWNLOADS("Descargas"),
 }
 
 sealed interface DetailDestination {
@@ -183,8 +196,75 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
     private val _soloistBusy = MutableStateFlow(false)
     val soloistBusy: StateFlow<Boolean> = _soloistBusy.asStateFlow()
 
+    private val _downloadedTracks = MutableStateFlow<List<TrackDto>>(emptyList())
+    val downloadedTracks: StateFlow<List<TrackDto>> = _downloadedTracks.asStateFlow()
+
+    private val _downloadedKeys = MutableStateFlow<Set<String>>(emptySet())
+    val downloadedKeys: StateFlow<Set<String>> = _downloadedKeys.asStateFlow()
+
+    val downloadProgress: StateFlow<DownloadProgress> = DownloadQueue.progress
+
+    private val _manualOfflineMode = MutableStateFlow(DownloadQueue.isOfflineMode(application))
+    val manualOfflineMode: StateFlow<Boolean> = _manualOfflineMode.asStateFlow()
+
+    private val _isNetworkAvailable = MutableStateFlow(checkNetworkAvailable(application))
+    val isNetworkAvailable: StateFlow<Boolean> = _isNetworkAvailable.asStateFlow()
+
+    private val _effectiveOffline = MutableStateFlow(
+        _manualOfflineMode.value || !_isNetworkAvailable.value,
+    )
+    val effectiveOffline: StateFlow<Boolean> = _effectiveOffline.asStateFlow()
+
+    private val connectivityManager =
+        application.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    private val _vaultUsage = MutableStateFlow<VaultUsageDto?>(null)
+    val vaultUsage: StateFlow<VaultUsageDto?> = _vaultUsage.asStateFlow()
+
+    private val _wifiOnlyDownloads = MutableStateFlow(DownloadQueue.isWifiOnly(application))
+    val wifiOnlyDownloads: StateFlow<Boolean> = _wifiOnlyDownloads.asStateFlow()
+
+    private val _dynamicArtworkColors = MutableStateFlow(AppearancePrefs.isDynamicArtworkEnabled(application))
+    val dynamicArtworkColors: StateFlow<Boolean> = _dynamicArtworkColors.asStateFlow()
+
+    private val _brandTheme = MutableStateFlow(AppearancePrefs.getBrandTheme(application))
+    val brandTheme: StateFlow<BrandTheme> = _brandTheme.asStateFlow()
+
+    private val _syncAppIcon = MutableStateFlow(AppearancePrefs.isSyncAppIcon(application))
+    val syncAppIcon: StateFlow<Boolean> = _syncAppIcon.asStateFlow()
+
+    private val artworkPrefetcher = ArtworkPrefetcher(application)
+
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { SonoraCoreHolder.core().cachedHub() }
+                .onSuccess { cached ->
+                    if (cached.isNotEmpty() && _hubSections.value.isEmpty()) {
+                        _hubSections.value = cached
+                        prefetchHubArtwork(cached)
+                    }
+                }
+        }
         refreshSoloistStatus()
+        refreshDownloads()
+        syncOfflineMode()
+        registerNetworkCallback()
+        viewModelScope.launch {
+            DownloadQueue.downloadCompletedEvents.collect {
+                refreshDownloads()
+            }
+        }
+        viewModelScope.launch {
+            var lastKey: String? = null
+            SonoraCoreHolder.playback.collect { snap ->
+                val key = "${snap.currentTrack?.id}:${snap.status}"
+                if (key != lastKey) {
+                    lastKey = key
+                    SonoraGlanceWidget.updateAll(getApplication())
+                }
+            }
+        }
     }
     val logs: StateFlow<List<LogEntryDto>> = _logs.asStateFlow()
 
@@ -273,11 +353,60 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
+        networkCallback?.let { cb ->
+            runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
+        }
+        networkCallback = null
         controllerFuture?.let { future ->
             runCatching { MediaController.releaseFuture(future) }
         }
         controllerFuture = null
         super.onCleared()
+    }
+
+    private fun checkNetworkAvailable(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return true
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private fun registerNetworkCallback() {
+        val cm = connectivityManager ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                _isNetworkAvailable.value = true
+                syncOfflineMode()
+            }
+
+            override fun onLost(network: Network) {
+                _isNetworkAvailable.value = checkNetworkAvailable(getApplication())
+                syncOfflineMode()
+            }
+
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                _isNetworkAvailable.value = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                syncOfflineMode()
+            }
+        }
+        networkCallback = cb
+        runCatching {
+            cm.registerNetworkCallback(
+                NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build(),
+                cb,
+            )
+        }
+    }
+
+    private fun syncOfflineMode() {
+        val offline = _manualOfflineMode.value || !_isNetworkAvailable.value
+        _effectiveOffline.value = offline
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { SonoraCoreHolder.core().setOfflineMode(offline) }
+        }
     }
 
     private fun connectMediaController() {
@@ -307,15 +436,28 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
     fun refreshHub() {
         hubJob?.cancel()
         hubJob = viewModelScope.launch(Dispatchers.IO) {
+            val core = SonoraCoreHolder.core()
+            if (_hubSections.value.isEmpty()) {
+                val cached = runCatching { core.cachedHub() }.getOrDefault(emptyList())
+                if (cached.isNotEmpty()) {
+                    _hubSections.value = cached
+                    prefetchHubArtwork(cached)
+                }
+            }
             // Coalesce the burst of refreshes that follows a restored session: the provider
             // flow and the session-ready signal both ask for the hub within a few milliseconds.
             delay(250L)
-            _hubLoading.value = true
+            if (_hubSections.value.isEmpty()) {
+                _hubLoading.value = true
+            }
             try {
-                val result = runCatching { SonoraCoreHolder.core().loadHub() }
+                val result = runCatching { core.loadHub() }
                 if (!isActive) return@launch
                 result
-                    .onSuccess { _hubSections.value = it }
+                    .onSuccess { sections ->
+                        _hubSections.value = sections
+                        prefetchHubArtwork(sections)
+                    }
                     .onFailure { _snackbarMessages.tryEmit(it.readableCoreMessage()) }
             } finally {
                 if (isActive) {
@@ -323,6 +465,15 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
+    }
+
+    private fun prefetchHubArtwork(sections: List<uniffi.sonora_android_core.HubSectionDto>) {
+        val urls = sections.asSequence()
+            .flatMap { it.shelves.asSequence() }
+            .flatMap { it.items.asSequence() }
+            .map { it.coverUrl }
+            .asIterable()
+        artworkPrefetcher.prefetch(urls, limit = 24)
     }
 
     fun refreshRecentPlays() {
@@ -372,10 +523,24 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
         val source = _librarySource.value
         libraryJob?.cancel()
         libraryJob = viewModelScope.launch(Dispatchers.IO) {
+            val core = SonoraCoreHolder.core()
+            val cachedTracks = runCatching { core.cachedLibraryTracks(source) }.getOrDefault(emptyList())
+            val cachedAlbums = runCatching { core.cachedLibraryAlbums(source) }.getOrDefault(emptyList())
+            val cachedArtists = runCatching { core.cachedLibraryArtists(source) }.getOrDefault(emptyList())
+            val cachedPlaylists = runCatching { core.cachedLibraryPlaylists(source) }.getOrDefault(emptyList())
+            val hasCached = cachedTracks.isNotEmpty() || cachedAlbums.isNotEmpty() ||
+                cachedArtists.isNotEmpty() || cachedPlaylists.isNotEmpty()
+            if (hasCached) {
+                _libraryTracks.value = cachedTracks
+                _libraryAlbums.value = cachedAlbums
+                _libraryArtists.value = cachedArtists
+                _libraryPlaylists.value = cachedPlaylists
+            }
             delay(200L)
-            _libraryLoading.value = true
+            if (!hasCached) {
+                _libraryLoading.value = true
+            }
             try {
-                val core = SonoraCoreHolder.core()
                 val tracks = runCatching { core.libraryTracks(source) }.getOrDefault(emptyList())
                 val albums = runCatching { core.libraryAlbums(source) }.getOrDefault(emptyList())
                 val artists = runCatching { core.libraryArtists(source) }.getOrDefault(emptyList())
@@ -402,7 +567,10 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun refreshMixedAndSafInternal(core: uniffi.sonora_android_core.SonoraCore) {
         runCatching { core.listMixedPlaylists() }
-            .onSuccess { _mixedPlaylists.value = it }
+            .onSuccess { list ->
+                _mixedPlaylists.value = list
+                SonoraShortcuts.publish(getApplication(), list)
+            }
         runCatching { core.listSafRoots() }
             .onSuccess { _safRoots.value = it }
     }
@@ -441,8 +609,20 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
     private fun loadDetail(dest: DetailDestination) {
         detailJob?.cancel()
         detailJob = viewModelScope.launch(Dispatchers.IO) {
-            _detailState.value = DetailUiState.Loading
             val core = SonoraCoreHolder.core()
+            val cachedState: DetailUiState? = when (dest) {
+                is DetailDestination.Album -> runCatching { core.cachedAlbumDetail(dest.source, dest.id) }
+                    .getOrNull()?.let { DetailUiState.Album(it) }
+                is DetailDestination.Artist -> runCatching { core.cachedArtistDetail(dest.source, dest.id) }
+                    .getOrNull()?.let { DetailUiState.Artist(it) }
+                is DetailDestination.Playlist -> if (!dest.mixed) {
+                    runCatching { core.cachedPlaylistDetail(dest.source, dest.id) }
+                        .getOrNull()?.let { DetailUiState.Playlist(it) }
+                } else {
+                    null
+                }
+            }
+            _detailState.value = cachedState ?: DetailUiState.Loading
             val result = runCatching {
                 when (dest) {
                     is DetailDestination.Album ->
@@ -467,6 +647,13 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
         val safeIndex = startIndex.coerceIn(0, tracks.lastIndex).toUInt()
         viewModelScope.launch(Dispatchers.IO) {
             SonoraCoreHolder.core().playTracks(tracks, safeIndex)
+        }
+    }
+
+    fun playRadio(track: TrackDto) {
+        connectMediaController()
+        viewModelScope.launch(Dispatchers.IO) {
+            SonoraCoreHolder.core().playRadio(track)
         }
     }
 
@@ -844,6 +1031,136 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
                     .onFailure { showMessage(it.readableCoreMessage()) }
             } finally {
                 _soloistBusy.value = false
+            }
+        }
+    }
+
+    fun refreshDownloads() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val core = SonoraCoreHolder.core()
+            runCatching { core.downloadedTracks() }.onSuccess { list ->
+                _downloadedTracks.value = list
+                _downloadedKeys.value = list.mapTo(hashSetOf()) {
+                    DownloadQueue.trackKey(it.source, it.id)
+                }
+            }
+            runCatching { core.vaultUsage() }.onSuccess { _vaultUsage.value = it }
+        }
+    }
+
+    fun downloadTrack(track: TrackDto) {
+        downloadTracks(listOf(track), track.title)
+    }
+
+    fun removeDownload(track: TrackDto) {
+        removeDownload(track.source, track.id)
+        showMessage("Descarga eliminada: ${track.title}")
+    }
+
+    fun downloadTracks(tracks: List<TrackDto>) {
+        if (tracks.isEmpty()) return
+        DownloadQueue.enqueue(getApplication(), tracks)
+        showMessage("Descarga encolada (${tracks.size})")
+    }
+
+    fun removeDownload(source: SourceKind, trackId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { SonoraCoreHolder.core().removeDownload(source, trackId) }
+                .onSuccess { refreshDownloads() }
+                .onFailure { showMessage(it.readableCoreMessage()) }
+        }
+    }
+
+    fun setWifiOnlyDownloads(enabled: Boolean) {
+        DownloadQueue.setWifiOnly(getApplication(), enabled)
+        _wifiOnlyDownloads.value = enabled
+    }
+
+    fun setManualOfflineMode(enabled: Boolean) {
+        DownloadQueue.setOfflineMode(getApplication(), enabled)
+        _manualOfflineMode.value = enabled
+        syncOfflineMode()
+        showMessage(
+            if (enabled) "Modo sin conexión activado"
+            else "Modo sin conexión desactivado",
+        )
+    }
+
+    fun downloadTracks(tracks: List<TrackDto>, label: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val core = SonoraCoreHolder.core()
+            val supported = tracks.filter { core.sourceSupportsDownloads(it.source) }
+            if (supported.isEmpty()) {
+                showMessage("Las descargas persistentes están disponibles para YouTube Music")
+                return@launch
+            }
+            val already = _downloadedKeys.value
+            val pending = supported.filterNot {
+                DownloadQueue.trackKey(it.source, it.id) in already
+            }
+            if (pending.isEmpty()) {
+                showMessage("Ya está todo descargado")
+                return@launch
+            }
+            DownloadQueue.enqueue(getApplication(), pending)
+            showMessage("Descargando ${pending.size} canciones de $label")
+        }
+    }
+
+    fun setDynamicArtworkColors(enabled: Boolean) {
+        AppearancePrefs.setDynamicArtworkEnabled(getApplication(), enabled)
+        _dynamicArtworkColors.value = enabled
+    }
+
+    fun setBrandTheme(theme: BrandTheme) {
+        AppearancePrefs.setBrandTheme(getApplication(), theme)
+        _brandTheme.value = theme
+        if (_syncAppIcon.value) {
+            io.github.jaimepa17.sonoraremix.ui.theme.AppIconManager.applyForTheme(getApplication(), theme)
+        }
+    }
+
+    fun setSyncAppIcon(enabled: Boolean) {
+        AppearancePrefs.setSyncAppIcon(getApplication(), enabled)
+        _syncAppIcon.value = enabled
+        if (enabled) {
+            io.github.jaimepa17.sonoraremix.ui.theme.AppIconManager.applyForTheme(
+                getApplication(),
+                _brandTheme.value,
+            )
+        }
+    }
+
+    fun clearAudioCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            SonoraCoreHolder.core().clearAudioCache()
+            refreshDownloads()
+            showMessage("Caché de audio liberada")
+        }
+    }
+
+    fun clearDownloads() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { SonoraCoreHolder.core().clearDownloads() }
+                .onSuccess {
+                    refreshDownloads()
+                    showMessage("Descargas eliminadas")
+                }
+                .onFailure { showMessage(it.readableCoreMessage()) }
+        }
+    }
+
+    fun handleShortcutTarget(target: String) {
+        when {
+            target == SonoraShortcuts.NAV_SEARCH -> selectDestination(AppDestination.SEARCH)
+            target == SonoraShortcuts.NAV_DOWNLOADS -> {
+                selectDestination(AppDestination.LIBRARY)
+                selectLibraryTab(LibraryTab.DOWNLOADS)
+            }
+            target.startsWith("${SonoraShortcuts.NAV_MIXED}:") -> {
+                val id = target.substringAfter(':')
+                selectDestination(AppDestination.LIBRARY)
+                openPlaylist(SourceKind.LOCAL, id, mixed = true)
             }
         }
     }

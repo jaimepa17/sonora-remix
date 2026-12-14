@@ -13,7 +13,8 @@ pub use callbacks::{FileOpener, StateListener};
 pub use models::{
     AlbumDetailDto, AlbumDto, ArtistDetailDto, ArtistDto, ArtistRefDto, AuthState, CoreError,
     HubItemDto, HubItemKind, HubSectionDto, HubShelfDto, LogEntryDto, LogLevel, LyricLineDto,
-    LyricsDto, PlaybackSnapshot, PlaybackStatus, PlaylistDetailDto, PlaylistDto, ProviderStatus,
-    RepeatMode, SafRootDto, SafTrackInput, SearchResultDto, SoloistStatusDto, SourceKind, TrackDto,
+    LyricWordDto, LyricsDto, PlaybackSnapshot, PlaybackStatus, PlaylistDetailDto, PlaylistDto,
+    ProviderStatus, RepeatMode, SafRootDto, SafTrackInput, SearchResultDto, SoloistStatusDto,
+    SourceKind, TrackDto, VaultUsageDto,
 };
 pub use runtime::SonoraCore;

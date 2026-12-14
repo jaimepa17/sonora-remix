@@ -6,3 +6,7 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 -dontwarn com.sun.jna.**
+-keep class io.github.jaimepa17.sonoraremix.MainActivity* { *; }
+-keep class io.github.jaimepa17.sonoraremix.offline.DownloadWorker { *; }
+-keep class io.github.jaimepa17.sonoraremix.widget.** { *; }
+-keep class io.github.jaimepa17.sonoraremix.playback.SonoraMediaService { *; }

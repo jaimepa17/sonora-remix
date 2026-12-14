@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import uniffi.sonora_android_core.CoreException
+import uniffi.sonora_android_core.LogLevel
 import uniffi.sonora_android_core.PlaybackSnapshot
 import uniffi.sonora_android_core.PlaybackStatus
 import uniffi.sonora_android_core.ProviderStatus
@@ -132,6 +133,16 @@ object SonoraCoreHolder {
                 opener = opener,
             )
             coreInstance = created
+            runCatching {
+                val crashFile = File(dataDir, "last_crash.log")
+                if (crashFile.exists()) {
+                    val report = crashFile.readText().trim()
+                    if (report.isNotEmpty()) {
+                        created.appendLog(LogLevel.ERROR, "AndroidCrash", report)
+                    }
+                    crashFile.delete()
+                }
+            }
             SoloistRuntime.prepare(appContext)?.let { paths ->
                 SoloistAudio.start(paths.pcmFifo)
                 created.configureSoloistAndroid(
@@ -182,6 +193,7 @@ object SonoraCoreHolder {
             eqEnabled = false,
             eqBandsDb = List(10) { 0f },
             canDjNext = false,
+            radioActive = false,
             error = null,
         )
 }

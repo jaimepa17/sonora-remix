@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.jaimepa17.sonoraremix.offline.DownloadQueue
 import io.github.jaimepa17.sonoraremix.ui.components.ArtworkImage
 import io.github.jaimepa17.sonoraremix.ui.components.SourceBadge
 import io.github.jaimepa17.sonoraremix.ui.components.TrackRow
@@ -61,6 +62,11 @@ fun SearchScreen(
     onFilterChange: (SourceKind?) -> Unit,
     onSubmit: () -> Unit,
     onPlayTracks: (List<TrackDto>, Int) -> Unit,
+    onPlayRadio: (TrackDto) -> Unit = {},
+    downloadedKeys: Set<String> = emptySet(),
+    downloadingKeys: Set<String> = emptySet(),
+    onDownloadTrack: (TrackDto) -> Unit = {},
+    onRemoveDownload: (TrackDto) -> Unit = {},
     onPlayNext: (TrackDto) -> Unit,
     onEnqueueTail: (TrackDto) -> Unit,
     onAddToMixedPlaylist: (TrackDto) -> Unit,
@@ -189,10 +195,21 @@ fun SearchScreen(
                         TrackRow(
                             track = track,
                             isPlaying = activeTrack?.id == track.id && activeTrack.source == track.source,
-                            onPlay = { onPlayTracks(result.tracks, idx) },
+                            onPlay = {
+                                if (track.source != SourceKind.LOCAL) {
+                                    onPlayRadio(track)
+                                } else {
+                                    onPlayTracks(result.tracks, idx)
+                                }
+                            },
                             onPlayNext = { onPlayNext(track) },
                             onEnqueueTail = { onEnqueueTail(track) },
                             onAddToMixedPlaylist = { onAddToMixedPlaylist(track) },
+                            onStartRadio = { onPlayRadio(track) },
+                            isDownloaded = DownloadQueue.trackKey(track.source, track.id) in downloadedKeys,
+                            isDownloading = DownloadQueue.trackKey(track.source, track.id) in downloadingKeys,
+                            onDownload = { onDownloadTrack(track) },
+                            onRemoveDownload = { onRemoveDownload(track) },
                             modifier = Modifier.padding(horizontal = 8.dp),
                         )
                     }

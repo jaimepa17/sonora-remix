@@ -14,6 +14,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.getValue
 import io.github.jaimepa17.sonoraremix.auth.SpotifyAuthLauncher
 import io.github.jaimepa17.sonoraremix.core.SonoraCoreHolder
 import io.github.jaimepa17.sonoraremix.ui.SonoraAppRoot
@@ -60,7 +62,8 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            SonoraRemixTheme {
+            val brandTheme by viewModel.brandTheme.collectAsStateWithLifecycle()
+            SonoraRemixTheme(brandTheme = brandTheme) {
                 SonoraAppRoot(
                     viewModel = viewModel,
                     onPickSafFolder = { safTreeLauncher.launch(null) },
@@ -73,6 +76,8 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        intent.getStringExtra(io.github.jaimepa17.sonoraremix.shortcuts.SonoraShortcuts.EXTRA_NAV_TARGET)
+            ?.let { viewModel.handleShortcutTarget(it) }
     }
 
     private fun requestNotificationPermissionIfNeeded() {

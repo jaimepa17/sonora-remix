@@ -14,7 +14,9 @@ use music::{
 use crate::saf_store::{SafRoot, SafTrackEntry};
 
 /// Streaming or local source owning a track, album, artist, or playlist.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, uniffi::Enum,
+)]
 pub enum SourceKind {
     Local,
     Spotify,
@@ -61,14 +63,14 @@ pub struct ProviderStatus {
 }
 
 /// Artist credit attached to a track or release.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct ArtistRefDto {
     pub id: Option<String>,
     pub name: String,
 }
 
 /// Playable or catalog track exposed across UniFFI.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct TrackDto {
     pub id: String,
     pub source: SourceKind,
@@ -167,7 +169,7 @@ impl TrackDto {
 }
 
 /// Summary of an album or single from any source.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct AlbumDto {
     pub id: String,
     pub source: SourceKind,
@@ -194,7 +196,7 @@ impl AlbumDto {
 }
 
 /// Summary of an artist profile from any source.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct ArtistDto {
     pub id: String,
     pub source: SourceKind,
@@ -215,7 +217,7 @@ impl ArtistDto {
 }
 
 /// Summary of a source-owned or mixed playlist.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct PlaylistDto {
     pub id: String,
     pub source: SourceKind,
@@ -242,7 +244,7 @@ impl PlaylistDto {
 }
 
 /// Full album details and ordered tracks.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct AlbumDetailDto {
     pub album: AlbumDto,
     pub tracks: Vec<TrackDto>,
@@ -263,7 +265,7 @@ impl AlbumDetailDto {
 }
 
 /// Full artist profile, top tracks, and discography.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct ArtistDetailDto {
     pub artist: ArtistDto,
     pub banner_url: Option<String>,
@@ -299,7 +301,7 @@ impl ArtistDetailDto {
 }
 
 /// Full playlist metadata and tracks (preserving mixed-source track attribution).
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct PlaylistDetailDto {
     pub playlist: PlaylistDto,
     pub tracks: Vec<TrackDto>,
@@ -334,7 +336,7 @@ impl PlaylistDetailDto {
 }
 
 /// Discriminator for a card inside a hub shelf.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Enum)]
 pub enum HubItemKind {
     Track,
     Album,
@@ -343,7 +345,7 @@ pub enum HubItemKind {
 }
 
 /// One card displayed in a hub shelf row.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct HubItemDto {
     pub kind: HubItemKind,
     pub title: String,
@@ -417,7 +419,7 @@ impl HubItemDto {
 }
 
 /// Horizontal carousel shelf on the home hub.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct HubShelfDto {
     pub title: String,
     pub source: SourceKind,
@@ -425,7 +427,7 @@ pub struct HubShelfDto {
 }
 
 /// Source group shown on the home hub.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct HubSectionDto {
     pub source: SourceKind,
     pub name: String,
@@ -561,6 +563,7 @@ pub struct PlaybackSnapshot {
     pub eq_enabled: bool,
     pub eq_bands_db: Vec<f32>,
     pub can_dj_next: bool,
+    pub radio_active: bool,
     pub error: Option<String>,
 }
 
@@ -581,21 +584,38 @@ impl Default for PlaybackSnapshot {
             eq_enabled: false,
             eq_bands_db: vec![0.0; 10],
             can_dj_next: false,
+            radio_active: false,
             error: None,
         }
     }
 }
 
+/// Single word timing span inside a synced lyric line.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Record)]
+pub struct LyricWordDto {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
 /// Single plain or timestamped lyric line.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct LyricLineDto {
     pub time_ms: Option<u64>,
     pub text: String,
     pub romanized: Option<String>,
+    pub words: Vec<LyricWordDto>,
+}
+
+/// Disk usage of the audio cache and offline downloads vault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct VaultUsageDto {
+    pub cache_bytes: u64,
+    pub downloads_bytes: u64,
 }
 
 /// Resolved lyrics sheet ranked across available providers.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct LyricsDto {
     pub synced: bool,
     pub lines: Vec<LyricLineDto>,
@@ -617,6 +637,22 @@ impl LyricsDto {
                             .romanized
                             .as_ref()
                             .map(|romanized| romanized.text.clone()),
+                        words: line
+                            .words
+                            .as_ref()
+                            .map(|words| {
+                                words
+                                    .iter()
+                                    .map(|word| LyricWordDto {
+                                        start_ms: u64::try_from(word.start.as_millis())
+                                            .unwrap_or(u64::MAX),
+                                        end_ms: u64::try_from(word.end.as_millis())
+                                            .unwrap_or(u64::MAX),
+                                        text: word.text.clone(),
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
                     })
                     .collect(),
                 source: source.to_owned(),
@@ -638,6 +674,7 @@ impl LyricsDto {
                             time_ms: None,
                             text: line.to_owned(),
                             romanized: rom,
+                            words: Vec::new(),
                         }
                     })
                     .collect();

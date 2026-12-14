@@ -2,24 +2,26 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
-use logic::hub::{self, HubSection};
+use logic::hub;
 use logic::lyrics::{gather, ordered};
 use logic::queue::{Order, QueuePosition};
 use logic::routing::{can_segue, source_of, stamp_found};
+use logic::station::{self, Next as StationNext, Station};
 use lyric_sources::{kugou::Kugou, lrclib::LrcLib, lrcred::LrcRed, netease::NetEase};
 use lyrics::LOCAL;
 use music::connect::Repeat;
 use music::equalizer::{Curve, Edit, EqualizerWriter};
-use music::features::{Dj, MixedPlaylists};
+use music::features::{Dj, MixedPlaylists, Radio};
 use music::vault::Vault;
 use music::{
-    Analyzer, ArtistRef, Ask, CoverSize, Features, Found, LyricsProvider, LyricsQuery, Meter,
-    MusicApi, MusicProvider, PlaybackConfig, PlaybackEvent, PlaybackFactory, Player,
-    ProviderSession, Quality, ScanDepth, SignIn, SignInPrompt, Track, TrackId, TrackKey,
+    Analyzer, ArtistRef, Ask, CoverSize, Features, Found, GenreItem, HomeFeed, LyricsProvider,
+    LyricsQuery, Meter, MusicApi, MusicProvider, PlaybackConfig, PlaybackEvent, PlaybackFactory,
+    Player, ProviderSession, Quality, ScanDepth, SignIn, SignInPrompt, Track, TrackId, TrackKey,
     TrackSource, Transcode, Tuning,
 };
 use rusqlite::params;
@@ -34,7 +36,7 @@ use crate::models::{
     AlbumDetailDto, AlbumDto, ArtistDetailDto, ArtistDto, AuthState, CoreError, HubItemDto,
     HubItemKind, HubSectionDto, HubShelfDto, LogEntryDto, LogLevel, LyricsDto, PlaybackSnapshot,
     PlaybackStatus, PlaylistDetailDto, PlaylistDto, ProviderStatus, RepeatMode, SafRootDto,
-    SafTrackInput, SearchResultDto, SoloistStatusDto, SourceKind, TrackDto,
+    SafTrackInput, SearchResultDto, SoloistStatusDto, SourceKind, TrackDto, VaultUsageDto,
 };
 use crate::saf_store::{SafStore, SafTrackEntry};
 
@@ -43,7 +45,8 @@ const POSITION_INTERVAL: Duration = Duration::from_millis(1000);
 const PLAYS_SCOPE: &str = "android";
 const PLAYS_LIMIT: usize = 50;
 const DUCK_MULTIPLIER: f32 = 0.25;
-const HUB_SHELF_LIMIT: usize = 15;
+const HUB_SHELF_LIMIT: usize = 20;
+const HUB_ITEM_LIMIT: usize = 24;
 
 struct ProvidersState {
     local_api: Arc<dyn MusicApi>,
@@ -83,6 +86,10 @@ enum PlayerCmd {
         tracks: Vec<Track>,
         start_index: usize,
         origin: Option<SourceKind>,
+    },
+    PlayRadio {
+        seed: Track,
+        source: SourceKind,
     },
     EnqueueNext {
         track: Track,
@@ -137,6 +144,13 @@ enum EngineEvent {
         generation: u64,
         event: PlaybackEvent,
     },
+    RadioLoaded {
+        radio_gen: u64,
+        source: SourceKind,
+        seed_id: String,
+        initial: bool,
+        result: std::result::Result<(Vec<Track>, Option<StationNext>), String>,
+    },
 }
 
 struct PlaybackActor {
@@ -148,6 +162,7 @@ struct PlaybackActor {
     youtube_provider: Arc<YouTubeProvider>,
     listener: Arc<dyn StateListener>,
     snapshot: Arc<Mutex<PlaybackSnapshot>>,
+    offline_mode: Arc<AtomicBool>,
     cmd_rx: mpsc::UnboundedReceiver<PlayerCmd>,
     event_tx: mpsc::UnboundedSender<EngineEvent>,
     event_rx: mpsc::UnboundedReceiver<EngineEvent>,
@@ -171,6 +186,9 @@ struct PlaybackActor {
     play_when_ready: bool,
     preloaded_id: Option<TrackId>,
     can_dj_next: bool,
+    radio_gen: u64,
+    station: Option<(SourceKind, Station)>,
+    radio_fetching: bool,
     last_recorded: Option<(SourceKind, TrackId)>,
     current_cover: Option<String>,
     spotify_keys_denied: bool,
@@ -181,6 +199,8 @@ struct PlaybackActor {
 pub struct SonoraCore {
     runtime: Runtime,
     database: Database,
+    cache: Cache,
+    vault: Arc<Vault>,
     saf_store: SafStore,
     spotify: Arc<SpotifyProvider>,
     youtube: Arc<YouTubeProvider>,
@@ -188,6 +208,7 @@ pub struct SonoraCore {
     listener: Arc<dyn StateListener>,
     player_tx: mpsc::UnboundedSender<PlayerCmd>,
     snapshot: Arc<Mutex<PlaybackSnapshot>>,
+    offline_mode: Arc<AtomicBool>,
 }
 
 #[uniffi::export]
@@ -228,7 +249,7 @@ impl SonoraCore {
             .build()
             .context("cannot start async runtime")?;
 
-        let local_provider = local::LocalProvider::new(cache_path, database.clone(), cache);
+        let local_provider = local::LocalProvider::new(cache_path, database.clone(), cache.clone());
         let local_session = runtime
             .block_on(local_provider.scan(
                 Vec::new(),
@@ -261,6 +282,7 @@ impl SonoraCore {
         }));
 
         let snapshot = Arc::new(Mutex::new(PlaybackSnapshot::default()));
+        let offline_mode = Arc::new(AtomicBool::new(false));
         let (player_tx, cmd_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
 
@@ -268,12 +290,13 @@ impl SonoraCore {
         let actor = PlaybackActor::new(ActorInit {
             runtime_handle,
             database: database.clone(),
-            vault,
+            vault: vault.clone(),
             providers: providers.clone(),
             spotify_provider: spotify.clone(),
             youtube_provider: youtube.clone(),
             listener: listener.clone(),
             snapshot: snapshot.clone(),
+            offline_mode: offline_mode.clone(),
             cmd_rx,
             event_tx,
             event_rx,
@@ -293,6 +316,8 @@ impl SonoraCore {
         Ok(Arc::new(Self {
             runtime,
             database,
+            cache,
+            vault,
             saf_store,
             spotify,
             youtube,
@@ -300,6 +325,7 @@ impl SonoraCore {
             listener,
             player_tx,
             snapshot,
+            offline_mode,
         }))
     }
 
@@ -517,6 +543,9 @@ impl SonoraCore {
             }
             self.listener.on_providers_changed(guard.statuses());
         });
+        let _ = self.cache.forget(&format!("android:v1:lib:{source:?}:"));
+        let _ = self.cache.forget(&format!("android:v1:detail:{source:?}:"));
+        let _ = self.cache.forget("android:v1:hub");
         let _ = self.player_tx.send(PlayerCmd::RefreshProvider { source });
     }
 
@@ -535,8 +564,17 @@ impl SonoraCore {
         music::potoken::failed();
     }
 
+    /// Returns the last cached Hub sections immediately for instant startup (SWR).
+    pub fn cached_hub(&self) -> Vec<HubSectionDto> {
+        self.read_cached("android:v2:hub").unwrap_or_default()
+    }
+
     /// Loads the unified home hub across Local (SAF + mixed playlists), Spotify, and YouTube Music.
     pub fn load_hub(&self) -> Result<Vec<HubSectionDto>, CoreError> {
+        if self.is_offline_mode() {
+            return Ok(self.cached_hub());
+        }
+        let started_at = now_epoch_secs();
         self.runtime.block_on(async {
             let mut sections = Vec::new();
             let (local_api, spotify_session, youtube_session) = {
@@ -550,24 +588,51 @@ impl SonoraCore {
 
             sections.push(build_local_hub(&self.saf_store, &*local_api).await);
 
+            let cached_sp_tracks: Vec<TrackDto> = self
+                .read_cached("android:v1:library:tracks:Spotify")
+                .unwrap_or_default();
             let spotify_fut = async {
                 let session = spotify_session?;
                 let src = TrackSource::provider("spotify");
-                // Spotify's home is Casita plus Made For You, which is where the DJ lives, and
-                // it is small enough to read whole. YouTube is the source with many pages.
-                let home = hub::load_source_home(&*session.api, &src).await;
-                Some(hub_home_section(SourceKind::Spotify, "Spotify", src, home))
+                let (home, extra_picks) = tokio::join!(
+                    session.api.home(),
+                    spotify_quick_picks(&session, &self.database, cached_sp_tracks),
+                );
+                Some(match home {
+                    Ok(home) => hub_from_home_feed(
+                        SourceKind::Spotify,
+                        "Spotify",
+                        &src,
+                        home,
+                        extra_picks,
+                    ),
+                    Err(error) => HubSectionDto {
+                        source: SourceKind::Spotify,
+                        name: "Spotify".to_owned(),
+                        error: Some(format!("{error:#}")),
+                        shelves: Vec::new(),
+                    },
+                })
             };
             let youtube_fut = async {
                 let session = youtube_session?;
                 let src = TrackSource::provider("youtube");
-                let home = hub::load_source_home_page(&*session.api, &src).await;
-                Some(hub_home_section(
-                    SourceKind::YouTube,
-                    "YouTube Music",
-                    src,
-                    home,
-                ))
+                let home = load_youtube_home_full(&*session.api).await;
+                Some(match home {
+                    Ok(home) => hub_from_home_feed(
+                        SourceKind::YouTube,
+                        "YouTube Music",
+                        &src,
+                        home,
+                        Vec::new(),
+                    ),
+                    Err(error) => HubSectionDto {
+                        source: SourceKind::YouTube,
+                        name: "YouTube Music".to_owned(),
+                        error: Some(format!("{error:#}")),
+                        shelves: Vec::new(),
+                    },
+                })
             };
 
             let (sp_sec, yt_sec) = futures::join!(spotify_fut, youtube_fut);
@@ -577,6 +642,7 @@ impl SonoraCore {
             if let Some(sec) = yt_sec {
                 sections.push(sec);
             }
+            self.write_cached("android:v2:hub", &sections, started_at);
             Ok(sections)
         })
     }
@@ -813,75 +879,149 @@ impl SonoraCore {
         Ok(rows_out)
     }
 
+    /// Returns cached library tracks for `source` immediately (SWR).
+    pub fn cached_library_tracks(&self, source: SourceKind) -> Vec<TrackDto> {
+        self.read_cached(&format!("android:v1:lib:{source:?}:tracks"))
+            .unwrap_or_default()
+    }
+
+    /// Returns cached library albums for `source` immediately (SWR).
+    pub fn cached_library_albums(&self, source: SourceKind) -> Vec<AlbumDto> {
+        self.read_cached(&format!("android:v1:lib:{source:?}:albums"))
+            .unwrap_or_default()
+    }
+
+    /// Returns cached library artists for `source` immediately (SWR).
+    pub fn cached_library_artists(&self, source: SourceKind) -> Vec<ArtistDto> {
+        self.read_cached(&format!("android:v1:lib:{source:?}:artists"))
+            .unwrap_or_default()
+    }
+
+    /// Returns cached library playlists for `source` immediately (SWR).
+    pub fn cached_library_playlists(&self, source: SourceKind) -> Vec<PlaylistDto> {
+        self.read_cached(&format!("android:v1:lib:{source:?}:playlists"))
+            .unwrap_or_default()
+    }
+
+    /// Returns cached album details immediately (SWR).
+    pub fn cached_album_detail(&self, source: SourceKind, id: String) -> Option<AlbumDetailDto> {
+        self.read_cached(&format!("android:v1:detail:{source:?}:album:{id}"))
+    }
+
+    /// Returns cached artist details immediately (SWR).
+    pub fn cached_artist_detail(&self, source: SourceKind, id: String) -> Option<ArtistDetailDto> {
+        self.read_cached(&format!("android:v1:detail:{source:?}:artist:{id}"))
+    }
+
+    /// Returns cached playlist details immediately (SWR).
+    pub fn cached_playlist_detail(
+        &self,
+        source: SourceKind,
+        id: String,
+    ) -> Option<PlaylistDetailDto> {
+        self.read_cached(&format!("android:v1:detail:{source:?}:playlist:{id}"))
+    }
+
     /// Lists tracks belonging to `source`'s library.
     pub fn library_tracks(&self, source: SourceKind) -> Result<Vec<TrackDto>, CoreError> {
-        if source == SourceKind::Local {
+        let started_at = now_epoch_secs();
+        let dto = if source == SourceKind::Local {
             let tracks = self.saf_store.tracks()?;
-            return Ok(tracks
+            tracks
                 .iter()
                 .map(|track| TrackDto::from_track(track, SourceKind::Local))
-                .collect());
-        }
-        self.runtime.block_on(async {
-            let session = self.require_session(source).await?;
-            let tracks = match session.shape {
-                music::Shape::Saved => session.api.saved_tracks().await?,
-                music::Shape::Catalog(_) => session.api.all_tracks().await?,
-            };
-            Ok(tracks
-                .iter()
-                .map(|track| TrackDto::from_track(track, source))
-                .collect())
-        })
+                .collect::<Vec<_>>()
+        } else {
+            self.runtime.block_on(async {
+                let session = self.require_session(source).await?;
+                let tracks = match session.shape {
+                    music::Shape::Saved => session.api.saved_tracks().await?,
+                    music::Shape::Catalog(_) => session.api.all_tracks().await?,
+                };
+                Ok::<_, CoreError>(
+                    tracks
+                        .iter()
+                        .map(|track| TrackDto::from_track(track, source))
+                        .collect::<Vec<_>>(),
+                )
+            })?
+        };
+        self.write_cached(
+            &format!("android:v1:lib:{source:?}:tracks"),
+            &dto,
+            started_at,
+        );
+        Ok(dto)
     }
 
     /// Lists albums belonging to `source`'s library.
     pub fn library_albums(&self, source: SourceKind) -> Result<Vec<AlbumDto>, CoreError> {
-        if source == SourceKind::Local {
+        let started_at = now_epoch_secs();
+        let dto = if source == SourceKind::Local {
             let albums = self.saf_store.albums()?;
-            return Ok(albums
+            albums
                 .iter()
                 .map(|album| AlbumDto::from_album(album, SourceKind::Local))
-                .collect());
-        }
-        self.runtime.block_on(async {
-            let session = self.require_session(source).await?;
-            let albums = match session.shape {
-                music::Shape::Saved => session.api.saved_albums().await?,
-                music::Shape::Catalog(_) => session.api.all_albums().await?,
-            };
-            Ok(albums
-                .iter()
-                .map(|album| AlbumDto::from_album(album, source))
-                .collect())
-        })
+                .collect::<Vec<_>>()
+        } else {
+            self.runtime.block_on(async {
+                let session = self.require_session(source).await?;
+                let albums = match session.shape {
+                    music::Shape::Saved => session.api.saved_albums().await?,
+                    music::Shape::Catalog(_) => session.api.all_albums().await?,
+                };
+                Ok::<_, CoreError>(
+                    albums
+                        .iter()
+                        .map(|album| AlbumDto::from_album(album, source))
+                        .collect::<Vec<_>>(),
+                )
+            })?
+        };
+        self.write_cached(
+            &format!("android:v1:lib:{source:?}:albums"),
+            &dto,
+            started_at,
+        );
+        Ok(dto)
     }
 
     /// Lists artists belonging to `source`'s library.
     pub fn library_artists(&self, source: SourceKind) -> Result<Vec<ArtistDto>, CoreError> {
-        if source == SourceKind::Local {
+        let started_at = now_epoch_secs();
+        let dto = if source == SourceKind::Local {
             let artists = self.saf_store.artists()?;
-            return Ok(artists
+            artists
                 .iter()
                 .map(|artist| ArtistDto::from_saved(artist, SourceKind::Local))
-                .collect());
-        }
-        self.runtime.block_on(async {
-            let session = self.require_session(source).await?;
-            let artists = match session.shape {
-                music::Shape::Saved => session.api.saved_artists().await?,
-                music::Shape::Catalog(_) => session.api.all_artists().await?,
-            };
-            Ok(artists
-                .iter()
-                .map(|artist| ArtistDto::from_saved(artist, source))
-                .collect())
-        })
+                .collect::<Vec<_>>()
+        } else {
+            self.runtime.block_on(async {
+                let session = self.require_session(source).await?;
+                let artists = match session.shape {
+                    music::Shape::Saved => session.api.saved_artists().await?,
+                    music::Shape::Catalog(_) => session.api.all_artists().await?,
+                };
+                Ok::<_, CoreError>(
+                    artists
+                        .iter()
+                        .map(|artist| ArtistDto::from_saved(artist, source))
+                        .collect::<Vec<_>>(),
+                )
+            })?
+        };
+        self.write_cached(
+            &format!("android:v1:lib:{source:?}:artists"),
+            &dto,
+            started_at,
+        );
+        Ok(dto)
     }
 
     /// Lists playlists belonging to `source` (`Local` includes all mixed playlists).
     pub fn library_playlists(&self, source: SourceKind) -> Result<Vec<PlaylistDto>, CoreError> {
-        self.runtime.block_on(async {
+        let started_at = now_epoch_secs();
+        let dto = self.runtime.block_on(async {
             let playlists = match source {
                 SourceKind::Local => {
                     let api = self.providers.read().await.local_api.clone();
@@ -892,11 +1032,19 @@ impl SonoraCore {
                     session.api.playlists().await?
                 }
             };
-            Ok(playlists
-                .iter()
-                .map(|playlist| PlaylistDto::from_playlist(playlist, source))
-                .collect())
-        })
+            Ok::<_, CoreError>(
+                playlists
+                    .iter()
+                    .map(|playlist| PlaylistDto::from_playlist(playlist, source))
+                    .collect::<Vec<_>>(),
+            )
+        })?;
+        self.write_cached(
+            &format!("android:v1:lib:{source:?}:playlists"),
+            &dto,
+            started_at,
+        );
+        Ok(dto)
     }
 
     /// Fetches album details and tracks from `source`.
@@ -905,18 +1053,26 @@ impl SonoraCore {
         source: SourceKind,
         id: String,
     ) -> Result<AlbumDetailDto, CoreError> {
-        if source == SourceKind::Local {
+        let started_at = now_epoch_secs();
+        let dto = if source == SourceKind::Local {
             let detail = self
                 .saf_store
                 .album_detail(&id)?
                 .ok_or_else(|| CoreError::message(format!("album {id} not found")))?;
-            return Ok(AlbumDetailDto::from_detail(&detail, SourceKind::Local));
-        }
-        self.runtime.block_on(async {
-            let session = self.require_session(source).await?;
-            let detail = session.api.album(&id).await?;
-            Ok(AlbumDetailDto::from_detail(&detail, source))
-        })
+            AlbumDetailDto::from_detail(&detail, SourceKind::Local)
+        } else {
+            self.runtime.block_on(async {
+                let session = self.require_session(source).await?;
+                let detail = session.api.album(&id).await?;
+                Ok::<_, CoreError>(AlbumDetailDto::from_detail(&detail, source))
+            })?
+        };
+        self.write_cached(
+            &format!("android:v1:detail:{source:?}:album:{id}"),
+            &dto,
+            started_at,
+        );
+        Ok(dto)
     }
 
     /// Fetches artist details, top tracks, and albums from `source`.
@@ -925,22 +1081,26 @@ impl SonoraCore {
         source: SourceKind,
         id: String,
     ) -> Result<ArtistDetailDto, CoreError> {
-        if source == SourceKind::Local {
+        let started_at = now_epoch_secs();
+        let dto = if source == SourceKind::Local {
             let artist = self
                 .saf_store
                 .artist_detail(&id)?
                 .ok_or_else(|| CoreError::message(format!("artist {id} not found")))?;
-            return Ok(ArtistDetailDto::from_artist(
-                &id,
-                &artist,
-                SourceKind::Local,
-            ));
-        }
-        self.runtime.block_on(async {
-            let session = self.require_session(source).await?;
-            let artist = session.api.artist(&id).await?;
-            Ok(ArtistDetailDto::from_artist(&id, &artist, source))
-        })
+            ArtistDetailDto::from_artist(&id, &artist, SourceKind::Local)
+        } else {
+            self.runtime.block_on(async {
+                let session = self.require_session(source).await?;
+                let artist = session.api.artist(&id).await?;
+                Ok::<_, CoreError>(ArtistDetailDto::from_artist(&id, &artist, source))
+            })?
+        };
+        self.write_cached(
+            &format!("android:v1:detail:{source:?}:artist:{id}"),
+            &dto,
+            started_at,
+        );
+        Ok(dto)
     }
 
     /// Fetches playlist metadata and tracks from `source` (including Local mixed playlists).
@@ -949,7 +1109,8 @@ impl SonoraCore {
         source: SourceKind,
         id: String,
     ) -> Result<PlaylistDetailDto, CoreError> {
-        self.runtime.block_on(async {
+        let started_at = now_epoch_secs();
+        let dto = self.runtime.block_on(async {
             let detail = match source {
                 SourceKind::Local => {
                     let api = self.providers.read().await.local_api.clone();
@@ -960,8 +1121,14 @@ impl SonoraCore {
                     session.api.playlist(&id).await?
                 }
             };
-            Ok(PlaylistDetailDto::from_detail(&detail, source))
-        })
+            Ok::<_, CoreError>(PlaylistDetailDto::from_detail(&detail, source))
+        })?;
+        self.write_cached(
+            &format!("android:v1:detail:{source:?}:playlist:{id}"),
+            &dto,
+            started_at,
+        );
+        Ok(dto)
     }
 
     /// Lists every local mixed playlist stored on this device.
@@ -1107,6 +1274,15 @@ impl SonoraCore {
             tracks: domain_tracks,
             start_index: idx,
             origin,
+        });
+    }
+
+    /// Plays `seed` immediately and fills the queue behind it with similar tracks from its provider's radio.
+    pub fn play_radio(&self, seed: TrackDto) {
+        let source = seed.source;
+        let _ = self.player_tx.send(PlayerCmd::PlayRadio {
+            seed: seed.to_track(),
+            source,
         });
     }
 
@@ -1344,6 +1520,204 @@ impl SonoraCore {
         Ok(self.soloist_status())
     }
 
+    /// Returns whether `source` supports persistent offline vault downloads.
+    /// Enables or disables offline-only playback and Hub/lyrics behavior.
+    pub fn set_offline_mode(&self, enabled: bool) {
+        self.offline_mode.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Returns whether offline-only mode is active.
+    pub fn is_offline_mode(&self) -> bool {
+        self.offline_mode.load(Ordering::Relaxed)
+    }
+
+    pub fn source_supports_downloads(&self, source: SourceKind) -> bool {
+        match source {
+            SourceKind::Local => false,
+            SourceKind::YouTube => true,
+            SourceKind::Spotify => self.runtime.block_on(async {
+                self.providers
+                    .read()
+                    .await
+                    .spotify
+                    .as_ref()
+                    .is_none_or(|s| !soloist::ready_for(&s.profile.id))
+            }),
+        }
+    }
+
+    /// Downloads `track` into the encrypted offline vault and records its metadata.
+    pub fn download_track(&self, track: TrackDto) -> Result<(), CoreError> {
+        if !self.source_supports_downloads(track.source) {
+            return Err(CoreError::message(
+                "esta fuente usa caché interna y no admite descargas al vault",
+            ));
+        }
+        let slug = match track.source {
+            SourceKind::Spotify => "spotify",
+            SourceKind::YouTube => "youtube",
+            SourceKind::Local => {
+                return Err(CoreError::message(
+                    "las pistas locales ya están en el dispositivo",
+                ));
+            }
+        };
+        let shelf = self.vault.shelf(slug);
+        let id = TrackId::from(track.id.as_str());
+        let raw_id = id.provider().unwrap_or(track.id.as_str()).to_owned();
+        shelf.want(&raw_id, None);
+        let res = self.runtime.block_on(async {
+            let session = self.require_session(track.source).await?;
+            let equalizer = EqualizerWriter::new(false, Curve::bands(&[0.0; 10])).reader();
+            let config = PlaybackConfig {
+                tuning: Tuning::default(),
+                gain: 1.0,
+                position_interval: POSITION_INTERVAL,
+                equalizer,
+                meter: Meter::default(),
+                analyzer: Analyzer::default(),
+                vault: Some(self.vault.clone()),
+            };
+            let (player, _) = session.playback.start(config);
+            let outcome = player
+                .download(&id, Default::default())
+                .await
+                .map_err(|e| CoreError::message(format!("no se pudo descargar: {e:#}")));
+            player.stop();
+            outcome
+        });
+        if res.is_err() {
+            shelf.unwant(&raw_id);
+            return res;
+        }
+        let conn = self.database.open()?;
+        ensure_downloads_table(&conn)?;
+        let json = serde_json::to_string(&track).context("cannot serialize downloaded track")?;
+        conn.execute(
+            "INSERT INTO android_downloads (source, track_id, track_json, saved_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(source, track_id) DO UPDATE SET track_json = excluded.track_json, saved_at = excluded.saved_at",
+            params![format!("{:?}", track.source), track.id, json, now_epoch_secs()],
+        )
+        .context("cannot save downloaded track metadata")?;
+        let lyrics_key = format!("android:v1:lyrics:{:?}:{}", track.source, track.id);
+        if self.read_cached::<LyricsDto>(&lyrics_key).is_none()
+            && let Ok(Some(dto)) = self.load_lyrics(track)
+        {
+            self.write_cached(&lyrics_key, &dto, now_epoch_secs());
+        }
+        Ok(())
+    }
+
+    /// Removes `track_id` from the offline vault and metadata store.
+    pub fn remove_download(&self, source: SourceKind, track_id: String) -> Result<(), CoreError> {
+        let slug = match source {
+            SourceKind::Spotify => "spotify",
+            SourceKind::YouTube => "youtube",
+            SourceKind::Local => return Ok(()),
+        };
+        let id = TrackId::from(track_id.as_str());
+        let raw_id = id.provider().unwrap_or(track_id.as_str());
+        self.vault.shelf(slug).discard(raw_id);
+        let conn = self.database.open()?;
+        ensure_downloads_table(&conn)?;
+        conn.execute(
+            "DELETE FROM android_downloads WHERE source = ?1 AND track_id = ?2",
+            params![format!("{source:?}"), track_id],
+        )
+        .context("cannot delete downloaded track metadata")?;
+        Ok(())
+    }
+
+    /// Lists all tracks saved in the offline downloads store, verified against the Vault.
+    pub fn downloaded_tracks(&self) -> Result<Vec<TrackDto>, CoreError> {
+        let shelf = self.vault.shelf("youtube");
+        self.runtime.block_on(shelf.settle());
+        let conn = self.database.open()?;
+        ensure_downloads_table(&conn)?;
+        let mut stmt = conn
+            .prepare("SELECT source, track_id, track_json FROM android_downloads ORDER BY saved_at DESC")
+            .context("cannot query downloaded tracks")?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .context("cannot read downloaded tracks")?;
+        let mut tracks = Vec::new();
+        let mut stale = Vec::new();
+        for row in rows {
+            if let Ok((src_str, track_id, json)) = row {
+                if let Ok(track) = serde_json::from_str::<TrackDto>(&json)
+                    && let Some(slug) = vault_slug(track.source)
+                    && self.vault.shelf(slug).holds(&raw_track_id(&track.id))
+                {
+                    tracks.push(track);
+                } else {
+                    stale.push((src_str, track_id));
+                }
+            }
+        }
+        for (src_str, track_id) in stale {
+            let _ = conn.execute(
+                "DELETE FROM android_downloads WHERE source = ?1 AND track_id = ?2",
+                params![src_str, track_id],
+            );
+        }
+        Ok(tracks)
+    }
+
+    /// Returns whether `track_id` is present in both the Vault and offline downloads store.
+    pub fn is_track_downloaded(&self, source: SourceKind, track_id: String) -> bool {
+        let Some(slug) = vault_slug(source) else {
+            return false;
+        };
+        let shelf = self.vault.shelf(slug);
+        self.runtime.block_on(shelf.settle());
+        if !shelf.holds(&raw_track_id(&track_id)) {
+            return false;
+        }
+        let Ok(conn) = self.database.open() else {
+            return false;
+        };
+        if ensure_downloads_table(&conn).is_err() {
+            return false;
+        }
+        conn.query_row(
+            "SELECT 1 FROM android_downloads WHERE source = ?1 AND track_id = ?2 LIMIT 1",
+            params![format!("{source:?}"), track_id],
+            |_| Ok(()),
+        )
+        .is_ok()
+    }
+
+    /// Returns disk usage in bytes for the audio cache and offline downloads.
+    pub fn vault_usage(&self) -> VaultUsageDto {
+        let (cache_bytes, downloads_bytes) = self.vault.usage();
+        VaultUsageDto {
+            cache_bytes,
+            downloads_bytes,
+        }
+    }
+
+    /// Clears the streaming audio cache (keeps pinned offline downloads).
+    pub fn clear_audio_cache(&self) {
+        self.vault.forget();
+    }
+
+    /// Clears all offline downloads from the vault and metadata store.
+    pub fn clear_downloads(&self) -> Result<(), CoreError> {
+        self.vault.forget_downloads();
+        let conn = self.database.open()?;
+        ensure_downloads_table(&conn)?;
+        conn.execute("DELETE FROM android_downloads", [])
+            .context("cannot clear downloaded tracks metadata")?;
+        Ok(())
+    }
+
     /// Returns the latest playback state snapshot immediately.
     pub fn playback_snapshot(&self) -> PlaybackSnapshot {
         self.snapshot
@@ -1367,8 +1741,12 @@ impl SonoraCore {
         crate::logs::record(level, &tag, message);
     }
 
-    /// Resolves and ranks lyrics for `track` across local tags and online providers.
+    /// Resolves and ranks lyrics for `track` across local tags and online providers, with offline cache.
     pub fn load_lyrics(&self, track: TrackDto) -> Result<Option<LyricsDto>, CoreError> {
+        let cache_key = format!("android:v1:lyrics:{:?}:{}", track.source, track.id);
+        if self.is_offline_mode() {
+            return Ok(self.read_cached::<LyricsDto>(&cache_key));
+        }
         let domain = track.to_track();
         let track_key = domain.id.as_ref().and_then(|id| {
             if id.is_station() {
@@ -1427,10 +1805,16 @@ impl SonoraCore {
                 hits.extend(batch);
             }
             let ranked = ordered(&query, hits, &[], false);
-            Ok(ranked
+            let resolved = ranked
                 .into_iter()
                 .next()
-                .map(|best| LyricsDto::from_lyrics(best.source, &best.lyrics)))
+                .map(|best| LyricsDto::from_lyrics(best.source, &best.lyrics));
+            if let Some(dto) = &resolved {
+                self.write_cached(&cache_key, dto, now_epoch_secs());
+                Ok(Some(dto.clone()))
+            } else {
+                Ok(self.read_cached::<LyricsDto>(&cache_key))
+            }
         })
     }
 }
@@ -1505,6 +1889,7 @@ struct ActorInit {
     youtube_provider: Arc<YouTubeProvider>,
     listener: Arc<dyn StateListener>,
     snapshot: Arc<Mutex<PlaybackSnapshot>>,
+    offline_mode: Arc<AtomicBool>,
     cmd_rx: mpsc::UnboundedReceiver<PlayerCmd>,
     event_tx: mpsc::UnboundedSender<EngineEvent>,
     event_rx: mpsc::UnboundedReceiver<EngineEvent>,
@@ -1531,6 +1916,7 @@ impl PlaybackActor {
             youtube_provider: init.youtube_provider,
             listener: init.listener,
             snapshot: init.snapshot,
+            offline_mode: init.offline_mode,
             cmd_rx: init.cmd_rx,
             event_tx: init.event_tx,
             event_rx: init.event_rx,
@@ -1554,6 +1940,9 @@ impl PlaybackActor {
             play_when_ready: false,
             preloaded_id: None,
             can_dj_next: false,
+            radio_gen: 0,
+            station: None,
+            radio_fetching: false,
             last_recorded: None,
             current_cover: None,
             spotify_keys_denied: false,
@@ -1583,9 +1972,24 @@ impl PlaybackActor {
                 start_index,
                 origin,
             } => {
+                self.radio_gen = self.radio_gen.wrapping_add(1);
+                self.station = None;
+                self.radio_fetching = false;
                 let (tracks, start_index) = self.interleave_dj_lead_ins(tracks, start_index).await;
                 if let Some(track) = self.order.start(tracks, start_index, origin) {
                     self.load_track(&track, Duration::ZERO, false).await;
+                }
+            }
+            PlayerCmd::PlayRadio { seed, source } => {
+                self.radio_gen = self.radio_gen.wrapping_add(1);
+                self.station = None;
+                self.radio_fetching = false;
+                let seed_id = seed.provider_id().map(str::to_owned);
+                if let Some(track) = self.order.start(vec![seed], 0, Some(source)) {
+                    self.load_track(&track, Duration::ZERO, false).await;
+                }
+                if let Some(seed_id) = seed_id {
+                    self.spawn_radio_fetch(source, seed_id, None, true).await;
                 }
             }
             PlayerCmd::EnqueueNext { track } => {
@@ -1613,6 +2017,7 @@ impl PlaybackActor {
                 if index < past_len {
                     if let Some(track) = self.order.select(QueuePosition::Past(index)) {
                         self.load_track(&track, Duration::ZERO, false).await;
+                        self.maybe_top_up_radio().await;
                     }
                 } else if self.order.current().is_some() && index == past_len {
                     if let Some(source) = self.active_source
@@ -1630,6 +2035,7 @@ impl PlaybackActor {
                     if let Some(track) = self.order.select(QueuePosition::Upcoming(upcoming_index))
                     {
                         self.load_track(&track, Duration::ZERO, false).await;
+                        self.maybe_top_up_radio().await;
                     }
                 }
             }
@@ -1802,11 +2208,49 @@ impl PlaybackActor {
     }
 
     async fn handle_engine_event(&mut self, msg: EngineEvent) {
-        let EngineEvent::Playback {
-            source,
-            generation,
-            event,
-        } = msg;
+        let (source, generation, event) = match msg {
+            EngineEvent::Playback {
+                source,
+                generation,
+                event,
+            } => (source, generation, event),
+            EngineEvent::RadioLoaded {
+                radio_gen,
+                source,
+                seed_id,
+                initial,
+                result,
+            } => {
+                if radio_gen != self.radio_gen {
+                    return;
+                }
+                self.radio_fetching = false;
+                match result {
+                    Ok((mut tracks, next)) => {
+                        let heard = self.order.ids();
+                        station::unheard(&mut tracks, &heard);
+                        let fresh = tracks.len();
+                        if initial {
+                            self.station = next.map(|n| (source, Station::new(seed_id, n)));
+                        } else {
+                            self.station = self
+                                .station
+                                .take()
+                                .and_then(|(s, st)| st.landed(fresh, next).map(|st| (s, st)));
+                        }
+                        if !tracks.is_empty() {
+                            self.order.extend_similar(tracks, source);
+                            self.preload_next().await;
+                        }
+                    }
+                    Err(err) => {
+                        log::warn!("radio: cannot load similar tracks for {seed_id}: {err}");
+                    }
+                }
+                self.publish();
+                return;
+            }
+        };
         if let PlaybackEvent::OutputChanged { .. } = &event
             && self
                 .engines
@@ -1941,6 +2385,7 @@ impl PlaybackActor {
             let next_source = source_of(&track, prev_source.as_ref());
             let segue = automatic && can_segue(prev_source.as_ref(), &next_source);
             self.load_track(&track, Duration::ZERO, segue).await;
+            self.maybe_top_up_radio().await;
             return;
         }
         if self.repeat == Repeat::All
@@ -2002,6 +2447,22 @@ impl PlaybackActor {
             }
         }
 
+        let offline = self.offline_mode.load(Ordering::Relaxed);
+        let in_vault = if target_source != SourceKind::Local
+            && let Some(slug) = vault_slug(target_source)
+        {
+            let shelf = self.vault.shelf(slug);
+            shelf.settle().await;
+            let raw = track_id.provider().unwrap_or_default();
+            !raw.is_empty() && shelf.holds(raw)
+        } else {
+            false
+        };
+        if target_source != SourceKind::Local && offline && !in_vault {
+            self.fail_track("Esta canción no está descargada para modo sin conexión");
+            return;
+        }
+
         let Some((generation, _)) = self.ensure_engine(target_source).await else {
             self.status = PlaybackStatus::Error;
             let msg = format!("{target_source:?} playback unavailable — sign in first");
@@ -2019,9 +2480,12 @@ impl PlaybackActor {
         self.error = None;
         self.play_when_ready = true;
         self.preloaded_id = None;
-        self.current_cover = self
-            .upgrade_cover_url(target_source, track.cover.as_deref())
-            .await;
+        self.current_cover = if offline {
+            track.cover.as_deref().map(str::to_owned)
+        } else {
+            self.upgrade_cover_url(target_source, track.cover.as_deref())
+                .await
+        };
 
         let first_attempt = if let Some((_, _, engine)) = self.engines.get(&target_source) {
             engine.set_gain(effective_gain(self.volume, self.ducked));
@@ -2054,17 +2518,19 @@ impl PlaybackActor {
     }
 
     async fn ensure_engine(&mut self, source: SourceKind) -> Option<(u64, &Box<dyn Player>)> {
+        let prefer_offline = source != SourceKind::Local && self.offline_mode.load(Ordering::Relaxed);
         let now_online = match source {
             SourceKind::Local => true,
-            SourceKind::Spotify => self.providers.read().await.spotify.is_some(),
-            SourceKind::YouTube => self.providers.read().await.youtube.is_some(),
+            SourceKind::Spotify => !prefer_offline && self.providers.read().await.spotify.is_some(),
+            SourceKind::YouTube => !prefer_offline && self.providers.read().await.youtube.is_some(),
         };
-        if let Some((_, cached_online, _)) = self.engines.get(&source)
-            && !*cached_online
-            && now_online
+        if let Some(cached_online) = self.engines.get(&source).map(|(_, online, _)| *online)
+            && cached_online != now_online
             && let Some((_, _, old)) = self.engines.remove(&source)
         {
-            log::info!("playback: upgrading {source:?} engine from offline to signed-in session");
+            log::info!(
+                "playback: switching {source:?} engine (online: {cached_online} -> {now_online})"
+            );
             old.stop();
         }
         if !self.engines.contains_key(&source) {
@@ -2072,7 +2538,7 @@ impl PlaybackActor {
                 SourceKind::Local => (local::playback_factory(), true),
                 SourceKind::Spotify => {
                     let guard = self.providers.read().await;
-                    if let Some(session) = &guard.spotify {
+                    if !prefer_offline && let Some(session) = &guard.spotify {
                         (session.playback.clone(), true)
                     } else {
                         (self.spotify_provider.offline_playback()?, false)
@@ -2080,7 +2546,7 @@ impl PlaybackActor {
                 }
                 SourceKind::YouTube => {
                     let guard = self.providers.read().await;
-                    if let Some(session) = &guard.youtube {
+                    if !prefer_offline && let Some(session) = &guard.youtube {
                         (session.playback.clone(), true)
                     } else {
                         (self.youtube_provider.offline_playback()?, false)
@@ -2138,21 +2604,25 @@ impl PlaybackActor {
         let Some(next) = next else {
             return;
         };
-        let Some(next_id) = next.id.as_ref() else {
+        let Some(next_id) = next.id.clone() else {
             return;
         };
         let active_domain = active.to_track_source();
         let next_domain = source_of(next, Some(&active_domain));
-        if !can_segue(Some(&active_domain), &next_domain) {
+        if self.preloaded_id.as_ref() == Some(&next_id) {
             return;
         }
-        if self.preloaded_id.as_ref() == Some(next_id) {
-            return;
-        }
-        if let Some((_, _, engine)) = self.engines.get(&active)
-            && engine.preload(next_id, true).is_ok()
+        let target_source = SourceKind::from_track_source(&next_domain).unwrap_or(active);
+        if can_segue(Some(&active_domain), &next_domain) {
+            if let Some((_, _, engine)) = self.engines.get(&active)
+                && engine.preload(&next_id, true).is_ok()
+            {
+                self.preloaded_id = Some(next_id);
+            }
+        } else if let Some((_, engine)) = self.ensure_engine(target_source).await
+            && engine.preload(&next_id, false).is_ok()
         {
-            self.preloaded_id = Some(next_id.clone());
+            self.preloaded_id = Some(next_id);
         }
     }
 
@@ -2322,11 +2792,247 @@ impl PlaybackActor {
             eq_enabled: self.eq_writer.enabled(),
             eq_bands_db: self.eq_bands.clone(),
             can_dj_next: self.can_dj_next,
+            radio_active: self.station.is_some()
+                || self.radio_fetching
+                || self.order.similar().next().is_some(),
             error: self.error.clone(),
         };
         *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) = snap.clone();
         self.listener.on_playback_changed(snap);
     }
+
+    async fn maybe_top_up_radio(&mut self) {
+        if self.radio_fetching {
+            return;
+        }
+        let Some((source, st)) = self.station.as_ref() else {
+            return;
+        };
+        if !station::runs_low(self.order.ahead()) {
+            return;
+        }
+        let source = *source;
+        let seed = st.seed().to_owned();
+        let token = st.next().provider().map(str::to_owned);
+        self.spawn_radio_fetch(source, seed, token, false).await;
+    }
+
+    async fn spawn_radio_fetch(
+        &mut self,
+        source: SourceKind,
+        seed_id: String,
+        continuation: Option<String>,
+        initial: bool,
+    ) {
+        let session = {
+            let guard = self.providers.read().await;
+            guard.session(source)
+        };
+        let Some(session) = session else {
+            return;
+        };
+        let Some(radio) = session.features.get::<dyn Radio>() else {
+            return;
+        };
+        self.radio_fetching = true;
+        let radio_gen = self.radio_gen;
+        let tx = self.event_tx.clone();
+        let track_source = source.to_track_source();
+        self.runtime_handle.spawn(async move {
+            let outcome = radio
+                .track_radio(&seed_id, continuation.as_deref())
+                .await
+                .map(|(mut tracks, next)| {
+                    hub::stamp_tracks(&mut tracks, &track_source);
+                    tracks.retain(|t| t.playable);
+                    (tracks, next.map(StationNext::Provider))
+                })
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(EngineEvent::RadioLoaded {
+                radio_gen,
+                source,
+                seed_id,
+                initial,
+                result: outcome,
+            });
+        });
+        self.publish();
+    }
+}
+
+fn stamp_genre_item(item: &mut GenreItem, track_source: &TrackSource) {
+    if let GenreItem::Track(track) = item {
+        hub::stamp_tracks(std::slice::from_mut(track), track_source);
+    }
+}
+
+fn hub_from_home_feed(
+    source: SourceKind,
+    name: &str,
+    track_source: &TrackSource,
+    home: HomeFeed,
+    extra_quick_picks: Vec<Track>,
+) -> HubSectionDto {
+    let mut shelves = Vec::new();
+    let mut picks = match home.quick_picks {
+        Some(tracks) if !tracks.is_empty() => tracks,
+        _ => extra_quick_picks,
+    };
+    if !picks.is_empty() {
+        hub::stamp_tracks(&mut picks, track_source);
+        picks.truncate(HUB_ITEM_LIMIT);
+        let items = picks
+            .into_iter()
+            .filter_map(|t| HubItemDto::from_genre_item(&GenreItem::Track(t), source))
+            .collect::<Vec<_>>();
+        if !items.is_empty() {
+            shelves.push(HubShelfDto {
+                title: "home-quick-picks".to_owned(),
+                source,
+                items,
+            });
+        }
+    }
+
+    let recent_items = home
+        .listen_again
+        .into_iter()
+        .filter(|item| !matches!(item, GenreItem::Playlist(p) if p.name.is_empty()))
+        .take(HUB_ITEM_LIMIT)
+        .filter_map(|mut item| {
+            stamp_genre_item(&mut item, track_source);
+            HubItemDto::from_genre_item(&item, source)
+        })
+        .collect::<Vec<_>>();
+    if !recent_items.is_empty() {
+        shelves.push(HubShelfDto {
+            title: "home-recently-played".to_owned(),
+            source,
+            items: recent_items,
+        });
+    }
+
+    for section in home.sections {
+        if shelves.len() >= HUB_SHELF_LIMIT {
+            break;
+        }
+        let items = section
+            .items
+            .into_iter()
+            .filter(|item| !matches!(item, GenreItem::Playlist(p) if p.name.is_empty()))
+            .take(HUB_ITEM_LIMIT)
+            .filter_map(|mut item| {
+                stamp_genre_item(&mut item, track_source);
+                HubItemDto::from_genre_item(&item, source)
+            })
+            .collect::<Vec<_>>();
+        if !items.is_empty() {
+            shelves.push(HubShelfDto {
+                title: section.title,
+                source,
+                items,
+            });
+        }
+    }
+
+    HubSectionDto {
+        source,
+        name: name.to_owned(),
+        error: None,
+        shelves,
+    }
+}
+
+async fn load_youtube_home_full(api: &dyn MusicApi) -> Result<HomeFeed> {
+    let mut feed = api.home_paged().await?;
+    let mut latest = HomeFeed::default();
+    let mut first_err = None;
+    let _ = tokio::time::timeout(Duration::from_secs(14), async {
+        while let Some(lot) = feed.recv().await {
+            match lot {
+                Ok(page) => latest = page,
+                Err(err) => {
+                    first_err = Some(err);
+                    break;
+                }
+            }
+        }
+    })
+    .await;
+    if latest.quick_picks.is_none()
+        && latest.listen_again.is_empty()
+        && latest.sections.is_empty()
+        && let Some(err) = first_err
+    {
+        return Err(err);
+    }
+    Ok(latest)
+}
+
+async fn spotify_quick_picks(
+    session: &ProviderSession,
+    _database: &Database,
+    cached_tracks: Vec<TrackDto>,
+) -> Vec<Track> {
+    let seed_id = cached_tracks
+        .first()
+        .and_then(|t| t.to_track().provider_id().map(str::to_owned));
+
+    if let Some(seed_id) = seed_id
+        && let Some(radio) = session.features.get::<dyn Radio>()
+        && let Ok(Ok((mut tracks, _))) =
+            tokio::time::timeout(Duration::from_secs(6), radio.track_radio(&seed_id, None)).await
+    {
+        tracks.retain(|t| t.playable);
+        if !tracks.is_empty() {
+            tracks.truncate(HUB_ITEM_LIMIT);
+            return tracks;
+        }
+    }
+
+    let pool: Vec<Track> = if !cached_tracks.is_empty() {
+        cached_tracks.iter().map(TrackDto::to_track).collect()
+    } else if let Some(mut pages) = session.api.saved_collection_paged().await
+        && let Ok(Some(Ok(page))) =
+            tokio::time::timeout(Duration::from_secs(6), pages.tracks.recv()).await
+    {
+        page.items
+    } else {
+        Vec::new()
+    };
+
+    let mut seen_artists = std::collections::HashSet::new();
+    let mut picks = Vec::new();
+    for track in pool {
+        if !track.playable || track.id.is_none() {
+            continue;
+        }
+        let artist = if track.artists.is_empty() {
+            track.name.clone()
+        } else {
+            track.artists.to_string()
+        };
+        if seen_artists.insert(artist) {
+            picks.push(track);
+            if picks.len() >= HUB_ITEM_LIMIT {
+                break;
+            }
+        }
+    }
+    picks
+}
+
+fn vault_slug(source: SourceKind) -> Option<&'static str> {
+    match source {
+        SourceKind::Spotify => Some("spotify"),
+        SourceKind::YouTube => Some("youtube"),
+        SourceKind::Local => None,
+    }
+}
+
+fn raw_track_id(track_id: &str) -> String {
+    let id = TrackId::from(track_id);
+    id.provider().unwrap_or(track_id).to_owned()
 }
 
 fn register_content_opener(opener: Arc<dyn FileOpener>) {
@@ -2448,46 +3154,6 @@ async fn build_local_hub(saf_store: &SafStore, local_api: &dyn MusicApi) -> HubS
     }
 }
 
-/// Builds the Android hub section from a source's home feed only.
-///
-/// The hub DTO has no library fields: loading the full saved library here only burns memory
-/// and API calls. Keep the home shelves bounded so a large account cannot exhaust the app heap.
-fn hub_home_section(
-    source: SourceKind,
-    name: &str,
-    track_source: TrackSource,
-    home: Result<Vec<hub::HubShelf>>,
-) -> HubSectionDto {
-    match home {
-        Ok(mut shelves) => {
-            shelves.truncate(HUB_SHELF_LIMIT);
-            for shelf in &mut shelves {
-                shelf.tracks.truncate(hub::SHELF_LIMIT);
-                shelf.playlists.truncate(hub::SHELF_LIMIT);
-            }
-            let section = HubSection {
-                source: track_source,
-                name: name.to_owned(),
-                playlists: Vec::new(),
-                tracks: Vec::new(),
-                albums: Vec::new(),
-                artists: Vec::new(),
-                shelves,
-                error: None,
-                albums_error: None,
-                artists_error: None,
-            };
-            HubSectionDto::from_section(&section, source)
-        }
-        Err(error) => HubSectionDto {
-            source,
-            name: name.to_owned(),
-            error: Some(format!("{error:#}")),
-            shelves: Vec::new(),
-        },
-    }
-}
-
 fn collect_found(out: &mut SearchResultDto, source: SourceKind, found: Found) {
     match found.tracks {
         Ok(tracks) => out.tracks.extend(
@@ -2564,6 +3230,41 @@ fn write_play_row(db: &Database, source: &TrackSource, track: &Track) -> Result<
         )
         .context("cannot store play history row")?;
     Ok(())
+}
+
+fn ensure_downloads_table(conn: &rusqlite::Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS android_downloads (
+            source TEXT NOT NULL,
+            track_id TEXT NOT NULL,
+            track_json TEXT NOT NULL,
+            saved_at INTEGER NOT NULL,
+            PRIMARY KEY (source, track_id)
+        );",
+    )
+    .context("cannot initialize android_downloads table")
+}
+
+fn now_epoch_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+impl SonoraCore {
+    fn read_cached<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
+        self.cache
+            .read(key, |raw| serde_json::from_str::<T>(raw).ok())
+            .ok()
+            .flatten()
+            .flatten()
+    }
+
+    fn write_cached<T: serde::Serialize>(&self, key: &str, value: &T, started_at: i64) {
+        if let Ok(json) = serde_json::to_string(value) {
+            let _ = self.cache.write_newer(key, &json, started_at);
+        }
+    }
 }
 
 fn build_soloist_status(username: Option<&str>) -> SoloistStatusDto {
@@ -2745,5 +3446,94 @@ mod tests {
         assert_eq!(order.advance().unwrap().name, "b");
         assert_eq!(order.advance().unwrap().name, "c");
         assert_eq!(order.rewind().unwrap().name, "a");
+    }
+
+    #[test]
+    fn swr_cache_round_trip_and_sign_out_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::at(dir.path().join("cache.sqlite"));
+        let sample = vec![PlaylistDto {
+            id: "mix-1".to_owned(),
+            source: SourceKind::Local,
+            name: "Mix".to_owned(),
+            owner: "Local".to_owned(),
+            cover_url: None,
+            track_count: 1,
+            mixed: true,
+        }];
+        let json = serde_json::to_string(&sample).unwrap();
+        cache
+            .write_newer("android:v1:lib:Local:playlists", &json, 100)
+            .unwrap();
+
+        let restored: Option<Vec<PlaylistDto>> = cache
+            .read("android:v1:lib:Local:playlists", |raw| {
+                serde_json::from_str(raw).ok()
+            })
+            .unwrap()
+            .flatten();
+        assert_eq!(restored.unwrap().len(), 1);
+
+        cache.forget("android:v1:lib:Local:").unwrap();
+        let after_forget: Option<String> = cache
+            .read("android:v1:lib:Local:playlists", str::to_owned)
+            .unwrap();
+        assert!(after_forget.is_none());
+    }
+
+    #[test]
+    fn hub_from_home_feed_preserves_all_kinds_and_uses_fallback_quick_picks() {
+        let src = TrackSource::provider("spotify");
+        let fallback = vec![
+            TrackDto {
+                id: "sp1".to_owned(),
+                source: SourceKind::Spotify,
+                title: "Loose Pick".to_owned(),
+                artists: "Artist".to_owned(),
+                artist_ids: vec![],
+                album: String::new(),
+                album_id: None,
+                track_number: 0,
+                duration_ms: 0,
+                cover_url: None,
+                playable: true,
+                explicit: false,
+            }
+            .to_track(),
+        ];
+        let home = HomeFeed {
+            quick_picks: None,
+            listen_again: vec![GenreItem::Album(music::Album {
+                id: music::ItemId::provider("alb1"),
+                name: "Rec Album".to_owned(),
+                artists: String::new(),
+                artist_refs: vec![],
+                cover: None,
+                cover_large: None,
+                year: 2024,
+                track_count: 10,
+                release_type: Default::default(),
+                release_date: None,
+                added_at: None,
+                copyrights: vec![],
+                label: String::new(),
+            })],
+            sections: vec![music::GenreSection {
+                title: "Mixed".to_owned(),
+                items: vec![GenreItem::Artist(music::SavedArtist {
+                    id: music::ItemId::provider("art1"),
+                    name: "Fav Artist".to_owned(),
+                    cover: None,
+                    added_at: None,
+                })],
+                more: None,
+            }],
+        };
+        let dto = hub_from_home_feed(SourceKind::Spotify, "Spotify", &src, home, fallback);
+        assert_eq!(dto.shelves.len(), 3);
+        assert_eq!(dto.shelves[0].title, "home-quick-picks");
+        assert_eq!(dto.shelves[0].items[0].kind, HubItemKind::Track);
+        assert_eq!(dto.shelves[1].items[0].kind, HubItemKind::Album);
+        assert_eq!(dto.shelves[2].items[0].kind, HubItemKind::Artist);
     }
 }

@@ -37,8 +37,8 @@ android {
     applicationId = "io.github.jaimepa17.sonoraremix"
     minSdk = 26
     targetSdk = 35
-    versionCode = providers.environmentVariable("SONORA_VERSION_CODE").orNull?.toIntOrNull() ?: 1
-    versionName = providers.environmentVariable("SONORA_VERSION_NAME").orNull ?: "0.1.0"
+    versionCode = providers.environmentVariable("SONORA_VERSION_CODE").orNull?.toIntOrNull() ?: 2000
+    versionName = providers.environmentVariable("SONORA_VERSION_NAME").orNull ?: "0.2.0"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -104,6 +104,13 @@ dependencies {
   implementation(libs.androidx.activity.compose)
   implementation(libs.androidx.browser)
   implementation(libs.androidx.documentfile)
+  implementation(libs.androidx.profileinstaller)
+  implementation(libs.androidx.palette.ktx)
+  implementation(libs.androidx.work.runtime.ktx)
+  implementation(libs.androidx.glance.appwidget)
+  implementation(libs.androidx.glance.material3)
+  implementation(libs.haze)
+  implementation(libs.haze.materials)
 
   // Arch Components
   implementation(libs.androidx.lifecycle.runtime.compose)

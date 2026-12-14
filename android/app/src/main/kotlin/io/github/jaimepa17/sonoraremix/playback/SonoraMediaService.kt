@@ -9,10 +9,12 @@ import android.media.AudioAttributes as PlatformAudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -21,13 +23,18 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.CommandButton
 import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import io.github.jaimepa17.sonoraremix.MainActivity
+import io.github.jaimepa17.sonoraremix.R
 import io.github.jaimepa17.sonoraremix.core.SonoraCoreHolder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -233,6 +240,7 @@ class SonoraMediaService : MediaLibraryService() {
                     ) {
                         requestAudioFocus()
                     }
+                    updateCustomLayout(snapshot)
                     invalidateState()
                 }
             }
@@ -405,18 +413,119 @@ class SonoraMediaService : MediaLibraryService() {
         }
     }
 
+    private fun updateCustomLayout(snapshot: PlaybackSnapshot) {
+        val session = mediaLibrarySession ?: return
+        val buttons = mutableListOf<CommandButton>()
+        buttons += CommandButton.Builder(
+            if (snapshot.shuffle) CommandButton.ICON_SHUFFLE_ON else CommandButton.ICON_SHUFFLE_OFF,
+        )
+            .setDisplayName(if (snapshot.shuffle) "Aleatorio activado" else "Aleatorio")
+            .setCustomIconResId(
+                if (snapshot.shuffle) R.drawable.ic_aa_shuffle_on else R.drawable.ic_aa_shuffle_off,
+            )
+            .setSessionCommand(SessionCommand(ACTION_SHUFFLE, Bundle.EMPTY))
+            .build()
+
+        val (repeatIcon, repeatRes, repeatLabel) = when (snapshot.repeat) {
+            RepeatMode.ONE -> Triple(CommandButton.ICON_REPEAT_ONE, R.drawable.ic_aa_repeat_one, "Repetir una")
+            RepeatMode.ALL -> Triple(CommandButton.ICON_REPEAT_ALL, R.drawable.ic_aa_repeat_all, "Repetir todo")
+            RepeatMode.OFF -> Triple(CommandButton.ICON_REPEAT_OFF, R.drawable.ic_aa_repeat_off, "Repetir")
+        }
+        buttons += CommandButton.Builder(repeatIcon)
+            .setDisplayName(repeatLabel)
+            .setCustomIconResId(repeatRes)
+            .setSessionCommand(SessionCommand(ACTION_REPEAT, Bundle.EMPTY))
+            .build()
+
+        if (snapshot.canDjNext) {
+            buttons += CommandButton.Builder(CommandButton.ICON_NEXT)
+                .setDisplayName("Siguiente sección DJ")
+                .setCustomIconResId(R.drawable.ic_aa_dj_next)
+                .setSessionCommand(SessionCommand(ACTION_DJ_NEXT, Bundle.EMPTY))
+                .build()
+        }
+        session.setCustomLayout(buttons)
+    }
+
     private inner class BrowseCallback : MediaLibrarySession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): MediaSession.ConnectionResult {
+            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+                .buildUpon()
+                .add(SessionCommand(ACTION_SHUFFLE, Bundle.EMPTY))
+                .add(SessionCommand(ACTION_REPEAT, Bundle.EMPTY))
+                .add(SessionCommand(ACTION_DJ_NEXT, Bundle.EMPTY))
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(sessionCommands)
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            when (customCommand.customAction) {
+                ACTION_SHUFFLE -> dispatchCore { it.setShuffle(!SonoraCoreHolder.playback.value.shuffle) }
+                ACTION_REPEAT -> dispatchCore { it.cycleRepeat() }
+                ACTION_DJ_NEXT -> dispatchCore { it.djNextSection() }
+                else -> return super.onCustomCommand(session, controller, customCommand, args)
+            }
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+        }
+
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> =
+            serviceScope.future(Dispatchers.IO) {
+                val snap = SonoraCoreHolder.playback.value
+                val tracks = if (snap.queue.isNotEmpty()) {
+                    snap.queue
+                } else {
+                    runCatching { SonoraCoreHolder.core().recentPlays(25u) }.getOrDefault(emptyList())
+                }
+                val startIdx = (snap.queueIndex?.toInt() ?: 0).coerceIn(0, (tracks.size - 1).coerceAtLeast(0))
+                val items = tracks.mapIndexed { idx, track ->
+                    val id = "resume:$idx"
+                    browseCache[id] = tracks to idx
+                    trackToBrowseItem(id, track)
+                }
+                MediaSession.MediaItemsWithStartPosition(
+                    items,
+                    startIdx,
+                    snap.positionMs.toLong().coerceAtLeast(0L),
+                )
+            }
+
         override fun onGetLibraryRoot(
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<MediaItem>> {
+            val extras = Bundle().apply {
+                putInt(
+                    MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE,
+                    MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_CATEGORY_GRID_ITEM,
+                )
+                putInt(
+                    MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE,
+                    MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM,
+                )
+                putBoolean(MediaConstants.EXTRAS_KEY_SLOT_RESERVATION_SEEK_TO_PREV, true)
+                putBoolean(MediaConstants.EXTRAS_KEY_SLOT_RESERVATION_SEEK_TO_NEXT, true)
+            }
+            val rootParams = LibraryParams.Builder().setExtras(extras).build()
             val root = browsableFolderItem(
                 mediaId = ROOT_ID,
                 title = "Sonora Remix",
                 mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
             )
-            return Futures.immediateFuture(LibraryResult.ofItem(root, params))
+            return Futures.immediateFuture(LibraryResult.ofItem(root, rootParams))
         }
 
         override fun onGetChildren(
@@ -435,21 +544,31 @@ class SonoraMediaService : MediaLibraryService() {
                             mediaId = RECENTS_ID,
                             title = "Recientes",
                             mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
+                            iconResId = R.drawable.ic_aa_recents,
                         ),
                         browsableFolderItem(
                             mediaId = MIXED_PLAYLISTS_ID,
                             title = "Playlists mixtas",
                             mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS,
+                            iconResId = R.drawable.ic_aa_playlists,
                         ),
                         browsableFolderItem(
                             mediaId = PLAYLISTS_ID,
                             title = "Playlists",
                             mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS,
+                            iconResId = R.drawable.ic_aa_playlists,
                         ),
                         browsableFolderItem(
                             mediaId = LOCAL_SONGS_ID,
                             title = "Música local",
                             mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
+                            iconResId = R.drawable.ic_aa_local,
+                        ),
+                        browsableFolderItem(
+                            mediaId = DOWNLOADS_ID,
+                            title = "Descargas",
+                            mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
+                            iconResId = R.drawable.ic_aa_downloads,
                         ),
                     )
 
@@ -486,6 +605,11 @@ class SonoraMediaService : MediaLibraryService() {
                         cacheTrackItems("local", tracks)
                     }
 
+                    parentId == DOWNLOADS_ID -> {
+                        val tracks = runCatching { core.downloadedTracks() }.getOrDefault(emptyList())
+                        cacheTrackItems("downloads", tracks)
+                    }
+
                     parentId.startsWith(MIXED_PLAYLIST_PREFIX) -> {
                         val playlistId = parentId.removePrefix(MIXED_PLAYLIST_PREFIX)
                         val tracks = runCatching {
@@ -513,7 +637,25 @@ class SonoraMediaService : MediaLibraryService() {
 
                     else -> emptyList()
                 }
-                LibraryResult.ofItemList(ImmutableList.copyOf(items), params)
+                val isGrid = parentId == MIXED_PLAYLISTS_ID || parentId == PLAYLISTS_ID
+                val styleExtras = Bundle().apply {
+                    putInt(
+                        MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE,
+                        if (isGrid) {
+                            MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM
+                        } else {
+                            MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM
+                        },
+                    )
+                    putInt(
+                        MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE,
+                        MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM,
+                    )
+                }
+                LibraryResult.ofItemList(
+                    ImmutableList.copyOf(items),
+                    LibraryParams.Builder().setExtras(styleExtras).build(),
+                )
             }
 
         override fun onGetItem(
@@ -587,13 +729,43 @@ class SonoraMediaService : MediaLibraryService() {
         const val MIXED_PLAYLISTS_ID = "sonora_mixed_playlists"
         const val PLAYLISTS_ID = "sonora_playlists"
         const val LOCAL_SONGS_ID = "sonora_local_songs"
+        const val DOWNLOADS_ID = "sonora_downloads"
         const val MIXED_PLAYLIST_PREFIX = "sonora_mixed_playlist:"
         const val PLAYLIST_PREFIX = "sonora_playlist:"
         const val MIXED_TRACK_PREFIX = "mixed:"
+        const val ACTION_SHUFFLE = "io.github.jaimepa17.sonoraremix.ACTION_SHUFFLE"
+        const val ACTION_REPEAT = "io.github.jaimepa17.sonoraremix.ACTION_REPEAT"
+        const val ACTION_DJ_NEXT = "io.github.jaimepa17.sonoraremix.ACTION_DJ_NEXT"
 
         fun toArtworkUri(raw: String?): Uri? =
             raw?.takeIf { it.isNotBlank() }?.let { value ->
                 if (value.startsWith("/")) Uri.fromFile(File(value)) else Uri.parse(value)
+            }
+
+        fun toArtworkUri(context: Context, raw: String?): Uri? =
+            raw?.takeIf { it.isNotBlank() }?.let { value ->
+                if (value.startsWith("/")) {
+                    runCatching {
+                        val uri = FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            File(value),
+                        )
+                        context.grantUriPermission(
+                            "com.google.android.projection.gearhead",
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                        context.grantUriPermission(
+                            "com.android.systemui",
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                        uri
+                    }.getOrNull() ?: Uri.fromFile(File(value))
+                } else {
+                    Uri.parse(value)
+                }
             }
 
         fun browsableFolderItem(
@@ -601,10 +773,16 @@ class SonoraMediaService : MediaLibraryService() {
             title: String,
             mediaType: Int,
             artworkUrl: String? = null,
+            iconResId: Int? = null,
         ): MediaItem {
+            val resolvedUri = if (iconResId != null) {
+                Uri.parse("android.resource://io.github.jaimepa17.sonoraremix/$iconResId")
+            } else {
+                artworkUrl?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+            }
             val metadata = MediaMetadata.Builder()
                 .setTitle(title)
-                .setArtworkUri(toArtworkUri(artworkUrl))
+                .setArtworkUri(resolvedUri)
                 .setMediaType(mediaType)
                 .setIsBrowsable(true)
                 .setIsPlayable(false)
@@ -616,11 +794,20 @@ class SonoraMediaService : MediaLibraryService() {
         }
 
         fun trackToBrowseItem(mediaId: String, track: TrackDto): MediaItem {
+            val extras = Bundle().apply {
+                if (track.explicit) {
+                    putLong(
+                        MediaConstants.EXTRAS_KEY_IS_EXPLICIT,
+                        MediaConstants.EXTRAS_VALUE_ATTRIBUTE_PRESENT,
+                    )
+                }
+            }
             val metadata = MediaMetadata.Builder()
                 .setTitle(track.title)
                 .setArtist(track.artists)
                 .setAlbumTitle(track.album)
-                .setArtworkUri(toArtworkUri(track.coverUrl))
+                .setArtworkUri(track.coverUrl?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
+                .setExtras(extras)
                 .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
                 .setIsBrowsable(false)
                 .setIsPlayable(true)

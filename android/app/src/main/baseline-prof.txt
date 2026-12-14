@@ -1,0 +1,9 @@
+HSPLio/github/jaimepa17/sonoraremix/MainActivity;->**(**)**
+HSPLio/github/jaimepa17/sonoraremix/SonoraApplication;->**(**)**
+HSPLio/github/jaimepa17/sonoraremix/core/SonoraCoreHolder;->**(**)**
+HSPLio/github/jaimepa17/sonoraremix/ui/SonoraAppRootKt;->**(**)**
+HSPLio/github/jaimepa17/sonoraremix/ui/SonoraViewModel;->**(**)**
+HSPLio/github/jaimepa17/sonoraremix/ui/screens/HubScreenKt;->**(**)**
+HSPLio/github/jaimepa17/sonoraremix/ui/screens/NowPlayingSheetKt;->**(**)**
+HSPLio/github/jaimepa17/sonoraremix/ui/components/TrackRowKt;->**(**)**
+HSPLio/github/jaimepa17/sonoraremix/ui/components/ArtworkImageKt;->**(**)**
