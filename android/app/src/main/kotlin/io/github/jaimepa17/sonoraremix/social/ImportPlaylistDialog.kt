@@ -42,8 +42,9 @@ fun ImportPlaylistDialog(
                     text = preview.payload.name,
                     style = MaterialTheme.typography.titleMedium,
                 )
+                val countLabel = if (preview.payload.tracks.size == 1) "1 canción" else "${preview.payload.tracks.size} canciones"
                 Text(
-                    text = "De ${preview.payload.owner} · ${preview.payload.tracks.size} canciones",
+                    text = "De ${preview.payload.owner} · $countLabel",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -56,8 +57,9 @@ fun ImportPlaylistDialog(
                     Text(text = breakdown, style = MaterialTheme.typography.bodySmall)
                 }
                 if (preview.isOfflinePack) {
+                    val audioLabel = if (preview.bundledAudioCount == 1) "1 canción con audio" else "${preview.bundledAudioCount} canciones con audio"
                     Text(
-                        text = "Paquete offline: incluye ${preview.bundledAudioCount} audios reproducibles sin internet.",
+                        text = "Incluye $audioLabel para escuchar sin internet.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -72,7 +74,7 @@ fun ImportPlaylistDialog(
                             onCheckedChange = { convertToYt = it },
                         )
                         Text(
-                            text = "Buscar equivalentes exactos en YouTube Music",
+                            text = "Buscar las canciones de Spotify en YouTube Music",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }

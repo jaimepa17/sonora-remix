@@ -37,8 +37,8 @@ android {
     applicationId = "io.github.jaimepa17.sonoraremix"
     minSdk = 26
     targetSdk = 35
-    versionCode = providers.environmentVariable("SONORA_VERSION_CODE").orNull?.toIntOrNull() ?: 2050
-    versionName = providers.environmentVariable("SONORA_VERSION_NAME").orNull ?: "0.2.5"
+    versionCode = providers.environmentVariable("SONORA_VERSION_CODE").orNull?.toIntOrNull() ?: 2060
+    versionName = providers.environmentVariable("SONORA_VERSION_NAME").orNull ?: "0.2.6"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 

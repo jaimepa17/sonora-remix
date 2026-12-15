@@ -588,12 +588,12 @@ fun SonoraAppRoot(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Abrir archivo (.sonora / .sonorapack)")
+                        Text("Abrir archivo de playlist")
                     }
                     androidx.compose.material3.OutlinedTextField(
                         value = importUrlInput,
                         onValueChange = { importUrlInput = it },
-                        placeholder = { Text("https://sonoraremix.jgxdigital.com/s/...") },
+                        placeholder = { Text("Pega un enlace de Sonora Remix") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )

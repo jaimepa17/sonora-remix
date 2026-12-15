@@ -239,10 +239,11 @@ fun DetailScreen(
                     )
                 }
 
+                val countLabel = if (detail.tracks.size == 1) "1 canción" else "${detail.tracks.size} canciones"
                 TrackCollectionDetailList(
                     coverUrl = detail.playlist.coverUrl,
                     title = detail.playlist.name,
-                    subtitle = "${detail.tracks.size} canciones · ${detail.playlist.owner.ifBlank { "Sonora" }}",
+                    subtitle = "$countLabel · ${detail.playlist.owner.ifBlank { "Sonora" }}",
                     source = detail.playlist.source,
                     tracks = detail.tracks,
                     activeTrack = activeTrack,

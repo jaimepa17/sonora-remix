@@ -1,5 +1,10 @@
 package io.github.jaimepa17.sonoraremix.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,13 +17,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.ManageAccounts
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -30,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,23 +58,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.jaimepa17.sonoraremix.BuildConfig
 import io.github.jaimepa17.sonoraremix.ui.UpdateUiState
-import io.github.jaimepa17.sonoraremix.ui.theme.BrandTheme
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Surface
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import io.github.jaimepa17.sonoraremix.ui.components.SourceBadge
 import io.github.jaimepa17.sonoraremix.ui.format.PlaybackFormatters
+import io.github.jaimepa17.sonoraremix.ui.theme.BrandTheme
 import uniffi.sonora_android_core.AuthState
 import uniffi.sonora_android_core.LogEntryDto
 import uniffi.sonora_android_core.LogLevel
@@ -70,8 +80,13 @@ import uniffi.sonora_android_core.SourceKind
 import uniffi.sonora_android_core.VaultUsageDto
 
 /**
- * Settings screen managing provider authentication (Spotify PKCE, YouTube Music WebView cookies),
- * SAF local folder imports, audio DSP (normalization + 10-band EQ), updates, and diagnostic logs.
+ * Settings screen organized by clear user-facing hierarchy:
+ * 1. Connected accounts (YouTube Music first, then Spotify & Soloist)
+ * 2. Appearance
+ * 3. Downloads & offline mode
+ * 4. Phone music (SAF)
+ * 5. Audio & equalizer
+ * 6. App & support
  */
 @Composable
 fun SettingsScreen(
@@ -117,12 +132,37 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val eqDraft = remember { mutableStateListOf<Float>().apply { repeat(10) { add(0f) } } }
+    var eqExpanded by remember { mutableStateOf(false) }
     var showLogsSheet by remember { mutableStateOf(false) }
+    var showClearDownloadsConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(snapshot.eqBandsDb) {
         for (i in 0 until 10) {
             eqDraft[i] = snapshot.eqBandsDb.getOrElse(i) { 0f }
         }
+    }
+
+    if (showClearDownloadsConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearDownloadsConfirm = false },
+            title = { Text("Borrar descargas") },
+            text = { Text("¿Seguro que quieres eliminar todas las canciones descargadas? Tendrás que volver a descargarlas para escucharlas sin internet.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearDownloadsConfirm = false
+                        onClearDownloads()
+                    },
+                ) {
+                    Text("Borrar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearDownloadsConfirm = false }) {
+                    Text("Cancelar")
+                }
+            },
+        )
     }
 
     val spotify = providers.firstOrNull { it.source == SourceKind.SPOTIFY }
@@ -131,7 +171,7 @@ fun SettingsScreen(
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
             Text(
@@ -140,8 +180,24 @@ fun SettingsScreen(
             )
         }
 
+        // 1. Cuentas conectadas (YouTube Music primero, luego Spotify)
         item {
-            Text("Cuentas de streaming", style = MaterialTheme.typography.titleMedium)
+            SettingsSectionHeader(
+                icon = Icons.Rounded.ManageAccounts,
+                title = "Cuentas conectadas",
+            )
+        }
+
+        item {
+            ProviderCard(
+                source = SourceKind.YOU_TUBE,
+                title = "YouTube Music",
+                status = youtube,
+                connectLabel = "Conectar YouTube Music",
+                onConnect = onOpenYouTubeSignIn,
+                onCancel = null,
+                onDisconnect = { onSignOut(SourceKind.YOU_TUBE) },
+            )
         }
 
         item {
@@ -149,7 +205,7 @@ fun SettingsScreen(
                 source = SourceKind.SPOTIFY,
                 title = "Spotify",
                 status = spotify,
-                connectLabel = "Conectar con Spotify",
+                connectLabel = "Conectar Spotify",
                 onConnect = onSignInSpotify,
                 onCancel = onCancelSpotify,
                 onDisconnect = { onSignOut(SourceKind.SPOTIFY) },
@@ -168,6 +224,14 @@ fun SettingsScreen(
             }
         }
 
+        // 2. Apariencia
+        item {
+            SettingsSectionHeader(
+                icon = Icons.Rounded.Palette,
+                title = "Apariencia",
+            )
+        }
+
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -178,7 +242,6 @@ fun SettingsScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("Apariencia", style = MaterialTheme.typography.titleMedium)
                     Text(
                         text = "Tema base",
                         style = MaterialTheme.typography.bodyMedium,
@@ -233,6 +296,7 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    HorizontalDivider()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -241,7 +305,7 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Color dinámico por carátula", style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                text = "Adapta los colores del reproductor a la portada con contraste garantizado.",
+                                text = "Adapta el reproductor a los colores de la portada.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -251,6 +315,7 @@ fun SettingsScreen(
                             onCheckedChange = onSetDynamicArtworkColors,
                         )
                     }
+                    HorizontalDivider()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -259,7 +324,7 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Sincronizar ícono con el tema", style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                text = "Cambia el ícono del launcher al elegir una paleta",
+                                text = "Cambia el ícono de la app según el tema elegido.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -273,6 +338,14 @@ fun SettingsScreen(
             }
         }
 
+        // 3. Descargas y modo sin conexión
+        item {
+            SettingsSectionHeader(
+                icon = Icons.Rounded.CloudOff,
+                title = "Descargas y modo sin conexión",
+            )
+        }
+
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -283,11 +356,10 @@ fun SettingsScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("Almacenamiento y descargas", style = MaterialTheme.typography.titleMedium)
                     val cacheMb = (vaultUsage?.cacheBytes?.toLong() ?: 0L) / (1024L * 1024L)
                     val downloadsMb = (vaultUsage?.downloadsBytes?.toLong() ?: 0L) / (1024L * 1024L)
                     Text(
-                        text = "Caché de audio: ${cacheMb} MB · Descargas offline: ${downloadsMb} MB",
+                        text = "Descargas: ${downloadsMb} MB · Caché temporal: ${cacheMb} MB",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -300,9 +372,9 @@ fun SettingsScreen(
                             Text("Modo sin conexión", style = MaterialTheme.typography.bodyLarge)
                             Text(
                                 text = when {
-                                    manualOfflineMode -> "Activado manualmente · solo descargas y música local"
-                                    !isNetworkAvailable -> "Sin red detectada · reproduciendo contenido guardado"
-                                    else -> "YouTube Music y Local usan el Vault cifrado offline"
+                                    manualOfflineMode -> "Activado · solo música descargada y del teléfono"
+                                    !isNetworkAvailable -> "Sin red · reproduciendo contenido guardado"
+                                    else -> "Usa solo música descargada y archivos del teléfono"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -313,6 +385,7 @@ fun SettingsScreen(
                             onCheckedChange = onSetManualOfflineMode,
                         )
                     }
+                    HorizontalDivider()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -328,7 +401,7 @@ fun SettingsScreen(
                         OutlinedButton(onClick = onClearAudioCache) {
                             Text("Limpiar caché")
                         }
-                        OutlinedButton(onClick = onClearDownloads) {
+                        OutlinedButton(onClick = { showClearDownloadsConfirm = true }) {
                             Text("Borrar descargas")
                         }
                     }
@@ -336,20 +409,12 @@ fun SettingsScreen(
             }
         }
 
+        // 4. Música en tu teléfono
         item {
-            ProviderCard(
-                source = SourceKind.YOU_TUBE,
-                title = "YouTube Music",
-                status = youtube,
-                connectLabel = "Iniciar sesión en YouTube Music",
-                onConnect = onOpenYouTubeSignIn,
-                onCancel = null,
-                onDisconnect = { onSignOut(SourceKind.YOU_TUBE) },
+            SettingsSectionHeader(
+                icon = Icons.Rounded.FolderOpen,
+                title = "Música en tu teléfono",
             )
-        }
-
-        item {
-            Text("Música local (Storage Access Framework)", style = MaterialTheme.typography.titleMedium)
         }
 
         item {
@@ -363,7 +428,7 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = "Sonora Remix nunca escanea tu almacenamiento automáticamente. Elige solo las carpetas o archivos que quieras indexar.",
+                        text = "Elige carpetas o archivos de audio de tu teléfono. Sonora nunca escanea tu almacenamiento sin permiso.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -374,7 +439,7 @@ fun SettingsScreen(
                         }
                         OutlinedButton(onClick = onPickSafFiles) {
                             Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Text(" Archivos", modifier = Modifier.padding(start = 6.dp))
+                            Text(" Elegir archivos", modifier = Modifier.padding(start = 6.dp))
                         }
                     }
 
@@ -388,8 +453,9 @@ fun SettingsScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(root.label, style = MaterialTheme.typography.bodyLarge)
+                                    val countLabel = if (root.trackCount == 1u) "1 canción" else "${root.trackCount} canciones"
                                     Text(
-                                        "${root.trackCount} pistas indexadas",
+                                        countLabel,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -404,8 +470,12 @@ fun SettingsScreen(
             }
         }
 
+        // 5. Audio y ecualizador
         item {
-            Text("Motor de sonido (Rust AAudio + DSP)", style = MaterialTheme.typography.titleMedium)
+            SettingsSectionHeader(
+                icon = Icons.Rounded.Equalizer,
+                title = "Audio y ecualizador",
+            )
         }
 
         item {
@@ -424,10 +494,10 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Normalización de volumen", style = MaterialTheme.typography.bodyLarge)
+                            Text("Normalizar volumen", style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                "Equilibra la ganancia entre canciones y fuentes",
-                                style = MaterialTheme.typography.bodyMedium,
+                                "Equilibra el volumen entre canciones",
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -444,67 +514,92 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(Icons.Rounded.Equalizer, contentDescription = null)
-                            Text("Ecualizador de 10 bandas", style = MaterialTheme.typography.bodyLarge)
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(
-                                onClick = {
-                                    for (i in 0 until 10) {
-                                        eqDraft[i] = 0f
-                                    }
-                                    onSetEqualizer(snapshot.eqEnabled, List(10) { 0f })
-                                },
-                            ) {
-                                Text("Reset")
-                            }
-                            Switch(
-                                checked = snapshot.eqEnabled,
-                                onCheckedChange = { enabled ->
-                                    onSetEqualizer(enabled, eqDraft.toList())
-                                },
-                            )
-                        }
+                        Text("Ecualizador de 10 bandas", style = MaterialTheme.typography.bodyLarge)
+                        Switch(
+                            checked = snapshot.eqEnabled,
+                            onCheckedChange = { enabled ->
+                                onSetEqualizer(enabled, eqDraft.toList())
+                            },
+                        )
                     }
 
-                    for (band in 0 until 10) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = PlaybackFormatters.eqBandLabel(band),
-                                style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.width(48.dp),
-                            )
-                            Slider(
-                                value = eqDraft[band],
-                                onValueChange = { eqDraft[band] = it },
-                                onValueChangeFinished = {
-                                    onSetEqualizer(snapshot.eqEnabled, eqDraft.toList())
-                                },
-                                valueRange = -12f..12f,
-                                enabled = snapshot.eqEnabled,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = PlaybackFormatters.formatDecibels(eqDraft[band]),
-                                style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.width(56.dp),
-                            )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { eqExpanded = !eqExpanded }
+                            .padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (eqExpanded) "Ocultar bandas" else "Ajustar bandas",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Icon(
+                            imageVector = if (eqExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = if (eqExpanded) "Ocultar bandas" else "Ajustar bandas",
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+
+                    AnimatedVisibility(visible = eqExpanded) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        for (i in 0 until 10) {
+                                            eqDraft[i] = 0f
+                                        }
+                                        onSetEqualizer(snapshot.eqEnabled, List(10) { 0f })
+                                    },
+                                ) {
+                                    Text("Restablecer")
+                                }
+                            }
+                            for (band in 0 until 10) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = PlaybackFormatters.eqBandLabel(band),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.width(48.dp),
+                                    )
+                                    Slider(
+                                        value = eqDraft[band],
+                                        onValueChange = { eqDraft[band] = it },
+                                        onValueChangeFinished = {
+                                            onSetEqualizer(snapshot.eqEnabled, eqDraft.toList())
+                                        },
+                                        valueRange = -12f..12f,
+                                        enabled = snapshot.eqEnabled,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = PlaybackFormatters.formatDecibels(eqDraft[band]),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.width(56.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
+        // 6. App y soporte
         item {
-            Text("Actualizaciones y diagnóstico", style = MaterialTheme.typography.titleMedium)
+            SettingsSectionHeader(
+                icon = Icons.Rounded.Info,
+                title = "App y soporte",
+            )
         }
 
         item {
@@ -532,15 +627,15 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(Icons.Rounded.BugReport, contentDescription = null)
-                        Text("Registros y diagnóstico", style = MaterialTheme.typography.titleMedium)
+                        Text("Diagnóstico", style = MaterialTheme.typography.titleMedium)
                     }
                     Text(
                         text = if (errorCount > 0) {
-                            "${logs.size} registros guardados ($errorCount errores). Puedes copiarlos o abrir un reporte en GitHub."
+                            "${logs.size} registros guardados ($errorCount errores). Puedes copiarlos para reportar un problema."
                         } else {
-                            "${logs.size} registros guardados. Los fallos de red, motor y pánicos se registran automáticamente."
+                            "${logs.size} registros guardados para soporte técnico."
                         },
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     OutlinedButton(
@@ -549,7 +644,7 @@ fun SettingsScreen(
                             showLogsSheet = true
                         },
                     ) {
-                        Text("Ver registros y reportar")
+                        Text("Registros y reportar problema")
                     }
                 }
             }
@@ -566,12 +661,12 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = "Sonora Remix Android v${BuildConfig.VERSION_NAME}",
+                        text = "Sonora Remix v${BuildConfig.VERSION_NAME}",
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
-                        text = "Motor Rust (engine/sound/cpal AAudio) integrado con Android Media3 MediaLibraryService.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "Motor de audio nativo en Rust · Android Auto",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -588,6 +683,29 @@ fun SettingsScreen(
             onClear = onClearLogs,
             onShowMessage = onShowMessage,
             onDismiss = { showLogsSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun SettingsSectionHeader(
+    icon: ImageVector,
+    title: String,
+) {
+    Row(
+        modifier = Modifier.padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp),
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
         )
     }
 }
@@ -713,6 +831,7 @@ private fun SoloistCard(
 ) {
     val uriHandler = LocalUriHandler.current
     var apiKey by remember { mutableStateOf("") }
+    var expanded by remember { mutableStateOf(false) }
     val stateLabel = when {
         status.ready -> "Activo"
         status.paired -> "Emparejado"
@@ -729,54 +848,53 @@ private fun SoloistCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Spotify Soloist (reproductor oficial)", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    text = stateLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (status.ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Text(
-                text = "Usa el reproductor oficial de Spotify (FLAC / 320 kbps / DJ) cuando tu cuenta rechaza las llaves nativas.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (status.version != null) {
-                val days = status.daysLeft?.let { " · $it días restantes" }.orEmpty()
-                Text(
-                    text = "Versión ${status.version}$days",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (busy) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
             if (!status.paired) {
-                OutlinedButton(
-                    onClick = { uriHandler.openUri(status.dashboardUrl) },
-                    enabled = !busy,
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { expanded = !expanded },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Abrir Spotify Developer Dashboard")
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Reproductor oficial de Spotify (Soloist)", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "Configurar para audio FLAC / 320 kbps",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                    )
                 }
-                OutlinedTextField(
-                    value = apiKey,
-                    onValueChange = { apiKey = it },
-                    label = { Text("Soloist API key") },
-                    singleLine = true,
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Button(
-                    onClick = { onSetup(apiKey) },
-                    enabled = !busy && apiKey.isNotBlank(),
-                ) {
-                    Text("Descargar y activar Soloist")
+                if (busy) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                AnimatedVisibility(visible = expanded) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(
+                            onClick = { uriHandler.openUri(status.dashboardUrl) },
+                            enabled = !busy,
+                        ) {
+                            Text("Abrir Spotify Developer Dashboard")
+                        }
+                        OutlinedTextField(
+                            value = apiKey,
+                            onValueChange = { apiKey = it },
+                            label = { Text("Clave API de Soloist") },
+                            singleLine = true,
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Button(
+                            onClick = { onSetup(apiKey) },
+                            enabled = !busy && apiKey.isNotBlank(),
+                        ) {
+                            Text("Descargar y activar Soloist")
+                        }
+                    }
                 }
             } else {
                 Row(
@@ -784,18 +902,63 @@ private fun SoloistCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Usar Soloist para Spotify", style = MaterialTheme.typography.bodyMedium)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Reproductor oficial de Spotify (Soloist)", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = stateLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (status.ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Switch(
                         checked = status.enabled,
                         onCheckedChange = onSetEnabled,
                         enabled = !busy,
                     )
                 }
-                OutlinedButton(
-                    onClick = onRemove,
-                    enabled = !busy,
+                if (busy) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { expanded = !expanded },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Desinstalar Soloist")
+                    Text(
+                        text = if (expanded) "Ocultar detalles" else "Detalles y desinstalar",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Icon(
+                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                AnimatedVisibility(visible = expanded) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Usa el reproductor oficial de Spotify (FLAC / 320 kbps / DJ) cuando tu cuenta rechaza las llaves nativas.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (status.version != null) {
+                            val days = status.daysLeft?.let { " · $it días restantes" }.orEmpty()
+                            Text(
+                                text = "Versión ${status.version}$days",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onRemove,
+                            enabled = !busy,
+                        ) {
+                            Text("Desinstalar Soloist")
+                        }
+                    }
                 }
             }
         }

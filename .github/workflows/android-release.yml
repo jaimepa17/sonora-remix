@@ -121,7 +121,7 @@ jobs:
           RAW="${{ inputs.version || github.ref_name }}"
           CLEAN="${RAW#android-v}"
           if [[ -z "$CLEAN" || "$CLEAN" == "refs/"* || "$CLEAN" == "sonoraremix" || "$CLEAN" == "main" ]]; then
-            CLEAN="0.2.5-dev"
+            CLEAN="0.2.6-dev"
           fi
           BASE="${CLEAN%%-*}"
           if [[ "$BASE" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
