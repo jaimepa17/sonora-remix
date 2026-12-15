@@ -91,6 +91,7 @@ enum PlayerCmd {
         seed: Track,
         source: SourceKind,
     },
+    LoadMoreRadio,
     EnqueueNext {
         track: Track,
     },
@@ -1286,6 +1287,33 @@ impl SonoraCore {
         });
     }
 
+    /// Requests the next batch of similar tracks for the active radio station (or seeds one from the current track).
+    pub fn load_more_radio(&self) {
+        let _ = self.player_tx.send(PlayerCmd::LoadMoreRadio);
+    }
+
+    /// Saves or removes `track_id` in the listener's Spotify or YouTube Music library.
+    pub fn set_track_saved(
+        &self,
+        source: SourceKind,
+        track_id: String,
+        saved: bool,
+    ) -> Result<(), CoreError> {
+        if source == SourceKind::Local {
+            return Err(CoreError::message(
+                "las pistas locales ya están en el dispositivo",
+            ));
+        }
+        self.runtime.block_on(async {
+            let session = self.require_session(source).await?;
+            session
+                .api
+                .set_track_saved(&raw_track_id(&track_id), saved)
+                .await
+                .map_err(CoreError::from)
+        })
+    }
+
     /// Inserts `track` right after the currently playing track.
     pub fn enqueue_next(&self, track: TrackDto) {
         let _ = self.player_tx.send(PlayerCmd::EnqueueNext {
@@ -1994,6 +2022,22 @@ impl PlaybackActor {
                     self.load_track(&track, Duration::ZERO, false).await;
                 }
                 if let Some(seed_id) = seed_id {
+                    self.spawn_radio_fetch(source, seed_id, None, true).await;
+                }
+            }
+            PlayerCmd::LoadMoreRadio => {
+                if self.radio_fetching {
+                    return;
+                }
+                if let Some((source, st)) = self.station.as_ref() {
+                    let source = *source;
+                    let seed = st.seed().to_owned();
+                    let token = st.next().provider().map(str::to_owned);
+                    self.spawn_radio_fetch(source, seed, token, false).await;
+                } else if let Some(track) = self.order.current().cloned()
+                    && let Some(source) = self.active_source
+                    && let Some(seed_id) = track.provider_id().map(str::to_owned)
+                {
                     self.spawn_radio_fetch(source, seed_id, None, true).await;
                 }
             }

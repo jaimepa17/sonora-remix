@@ -276,7 +276,7 @@ fun TrackRow(
 }
 
 @Composable
-private fun NowPlayingBars(color: androidx.compose.ui.graphics.Color) {
+internal fun NowPlayingBars(color: androidx.compose.ui.graphics.Color) {
     val transition = rememberInfiniteTransition(label = "eqBars")
     val h1 by transition.animateFloat(
         initialValue = 0.35f,

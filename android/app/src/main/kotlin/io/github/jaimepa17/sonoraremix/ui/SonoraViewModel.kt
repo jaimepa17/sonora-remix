@@ -242,6 +242,17 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
     private val _syncAppIcon = MutableStateFlow(AppearancePrefs.isSyncAppIcon(application))
     val syncAppIcon: StateFlow<Boolean> = _syncAppIcon.asStateFlow()
 
+    private val _savedTrackKeys = MutableStateFlow<Set<String>>(emptySet())
+    val savedTrackKeys: StateFlow<Set<String>> = _savedTrackKeys.asStateFlow()
+
+    private val _sleepTimerMinutesLeft = MutableStateFlow<Int?>(null)
+    val sleepTimerMinutesLeft: StateFlow<Int?> = _sleepTimerMinutesLeft.asStateFlow()
+
+    private val _sleepAtTrackEnd = MutableStateFlow(false)
+    val sleepAtTrackEnd: StateFlow<Boolean> = _sleepAtTrackEnd.asStateFlow()
+
+    private var sleepTimerJob: Job? = null
+
     private val artworkPrefetcher = ArtworkPrefetcher(application)
 
     init {
@@ -356,6 +367,13 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
                     old?.source == new?.source && old?.id == new?.id
                 }
                 .collect { track ->
+                    if (_sleepAtTrackEnd.value) {
+                        _sleepAtTrackEnd.value = false
+                        viewModelScope.launch(Dispatchers.IO) {
+                            runCatching { SonoraCoreHolder.core().pause() }
+                        }
+                        showMessage("Reproducción pausada al finalizar la canción")
+                    }
                     loadLyricsFor(track)
                     if (track != null) {
                         refreshRecentPlays()
@@ -666,6 +684,74 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
         connectMediaController()
         viewModelScope.launch(Dispatchers.IO) {
             SonoraCoreHolder.core().playRadio(track)
+        }
+    }
+
+    fun loadMoreRadio() {
+        viewModelScope.launch(Dispatchers.IO) {
+            SonoraCoreHolder.core().loadMoreRadio()
+            showMessage("Buscando más canciones similares...")
+        }
+    }
+
+    fun toggleTrackSaved(track: TrackDto) {
+        if (track.source == SourceKind.LOCAL) return
+        val key = DownloadQueue.trackKey(track.source, track.id)
+        val currentlySaved = key in _savedTrackKeys.value
+        val targetSaved = !currentlySaved
+        _savedTrackKeys.value = if (targetSaved) {
+            _savedTrackKeys.value + key
+        } else {
+            _savedTrackKeys.value - key
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                SonoraCoreHolder.core().setTrackSaved(track.source, track.id, targetSaved)
+            }.onSuccess {
+                showMessage(
+                    if (targetSaved) "Guardada en tu biblioteca" else "Quitada de tu biblioteca",
+                )
+            }.onFailure { err ->
+                _savedTrackKeys.value = if (currentlySaved) {
+                    _savedTrackKeys.value + key
+                } else {
+                    _savedTrackKeys.value - key
+                }
+                showMessage(err.readableCoreMessage())
+            }
+        }
+    }
+
+    fun setSleepTimerMinutes(minutes: Int?) {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        _sleepAtTrackEnd.value = false
+        if (minutes == null || minutes <= 0) {
+            _sleepTimerMinutesLeft.value = null
+            return
+        }
+        _sleepTimerMinutesLeft.value = minutes
+        sleepTimerJob = viewModelScope.launch {
+            var remaining = minutes
+            while (remaining > 0) {
+                delay(60_000L)
+                remaining -= 1
+                _sleepTimerMinutesLeft.value = remaining.takeIf { it > 0 }
+            }
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                runCatching { SonoraCoreHolder.core().pause() }
+            }
+            showMessage("Temporizador finalizado · Reproducción pausada")
+        }
+    }
+
+    fun setSleepAtTrackEnd(enabled: Boolean) {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        _sleepTimerMinutesLeft.value = null
+        _sleepAtTrackEnd.value = enabled
+        if (enabled) {
+            showMessage("Se pausará al finalizar esta canción")
         }
     }
 

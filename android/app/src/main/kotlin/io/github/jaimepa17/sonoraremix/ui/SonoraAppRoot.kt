@@ -149,6 +149,9 @@ fun SonoraAppRoot(
     val manualOfflineMode by viewModel.manualOfflineMode.collectAsStateWithLifecycle()
     val isNetworkAvailable by viewModel.isNetworkAvailable.collectAsStateWithLifecycle()
     val effectiveOffline by viewModel.effectiveOffline.collectAsStateWithLifecycle()
+    val savedTrackKeys by viewModel.savedTrackKeys.collectAsStateWithLifecycle()
+    val sleepTimerMinutesLeft by viewModel.sleepTimerMinutesLeft.collectAsStateWithLifecycle()
+    val sleepAtTrackEnd by viewModel.sleepAtTrackEnd.collectAsStateWithLifecycle()
 
     var showNowPlaying by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -473,6 +476,27 @@ fun SonoraAppRoot(
             onRemoveQueueIndex = viewModel::removeQueueIndex,
             onAddToMixedPlaylist = viewModel::requestAddToMixedPlaylist,
             onStartRadio = viewModel::playRadio,
+            onLoadMoreRadio = viewModel::loadMoreRadio,
+            downloadedKeys = downloadedKeys,
+            downloadingKeys = downloadProgress.downloadingKeys,
+            savedTrackKeys = savedTrackKeys,
+            sleepTimerMinutesLeft = sleepTimerMinutesLeft,
+            sleepAtTrackEnd = sleepAtTrackEnd,
+            onToggleTrackSaved = viewModel::toggleTrackSaved,
+            onDownloadTrack = viewModel::downloadTrack,
+            onRemoveDownload = viewModel::removeDownload,
+            onSetSleepTimerMinutes = viewModel::setSleepTimerMinutes,
+            onSetSleepAtTrackEnd = viewModel::setSleepAtTrackEnd,
+            onOpenArtistOrAlbum = { track ->
+                showNowPlaying = false
+                if (!track.albumId.isNullOrBlank()) {
+                    viewModel.openAlbum(track.source, track.albumId!!)
+                } else {
+                    track.artistIds.firstOrNull()?.id?.let { artistId ->
+                        viewModel.openArtist(track.source, artistId)
+                    }
+                }
+            },
             sharedTransitionScope = this@SharedTransitionLayout,
             animatedVisibilityScope = this@AnimatedVisibility,
             onDismiss = { showNowPlaying = false },
