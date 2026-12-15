@@ -6,13 +6,15 @@ pub mod logs;
 pub mod models;
 pub mod runtime;
 pub mod saf_store;
+pub mod yt_match;
 
 uniffi::setup_scaffolding!();
 
 pub use callbacks::{FileOpener, StateListener};
 pub use models::{
     AlbumDetailDto, AlbumDto, ArtistDetailDto, ArtistDto, ArtistRefDto, AuthState, CoreError,
-    HubItemDto, HubItemKind, HubSectionDto, HubShelfDto, LogEntryDto, LogLevel, LyricLineDto,
+    HubItemDto, HubItemKind, HubSectionDto, HubShelfDto, ImportedLyricDto, LogEntryDto, LogLevel,
+    LyricLineDto,
     LyricWordDto, LyricsDto, PlaybackSnapshot, PlaybackStatus, PlaylistDetailDto, PlaylistDto,
     ProviderStatus, RepeatMode, SafRootDto, SafTrackInput, SearchResultDto, SoloistStatusDto,
     SourceKind, TrackDto, VaultUsageDto,

@@ -52,6 +52,12 @@ object DownloadQueue {
     private val _downloadCompletedEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
     val downloadCompletedEvents: SharedFlow<Unit> = _downloadCompletedEvents.asSharedFlow()
 
+    private val _unavailableKeys = MutableStateFlow<Set<String>>(emptySet())
+    val unavailableKeys: StateFlow<Set<String>> = _unavailableKeys.asStateFlow()
+
+    private val _unavailableEvents = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 16)
+    val unavailableEvents: SharedFlow<Pair<String, String>> = _unavailableEvents.asSharedFlow()
+
     fun trackKey(source: SourceKind, id: String): String = "${source.name}:$id"
 
     internal fun updateProgress(progress: DownloadProgress) {
@@ -60,6 +66,11 @@ object DownloadQueue {
 
     internal fun notifyCompleted() {
         _downloadCompletedEvents.tryEmit(Unit)
+    }
+
+    internal fun markUnavailable(key: String, title: String) {
+        _unavailableKeys.value = _unavailableKeys.value + key
+        _unavailableEvents.tryEmit(key to title)
     }
 
     fun isWifiOnly(context: Context): Boolean =
@@ -169,9 +180,10 @@ class DownloadWorker(
                     ),
                 )
                 setForeground(createForegroundInfo(item.title, idx + 1, tracks.size))
-                val ok = runCatching { core.downloadTrack(item) }.isSuccess
-                if (ok) {
-                    pendingKeys.remove(DownloadQueue.trackKey(item.source, item.id))
+                val key = DownloadQueue.trackKey(item.source, item.id)
+                val attempt = runCatching { core.downloadTrack(item) }
+                if (attempt.isSuccess) {
+                    pendingKeys.remove(key)
                     item.coverUrl?.takeIf { it.isNotBlank() }?.let { url ->
                         runCatching {
                             SingletonImageLoader.get(applicationContext).execute(
@@ -184,8 +196,14 @@ class DownloadWorker(
                         }
                     }
                     DownloadQueue.notifyCompleted()
-                } else if (runAttemptCount < 3) {
-                    return Result.retry()
+                } else {
+                    val msg = attempt.exceptionOrNull()?.message.orEmpty()
+                    if (msg.contains("[UNAVAILABLE]")) {
+                        pendingKeys.remove(key)
+                        DownloadQueue.markUnavailable(key, item.title)
+                    } else if (runAttemptCount < 3) {
+                        return Result.retry()
+                    }
                 }
             }
             return Result.success()

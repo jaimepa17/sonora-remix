@@ -34,7 +34,10 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -109,6 +112,7 @@ fun SonoraAppRoot(
     viewModel: SonoraViewModel,
     onPickSafFolder: () -> Unit,
     onPickSafFiles: () -> Unit,
+    onPickImportFile: () -> Unit = {},
 ) {
     val destination by viewModel.selectedDestination.collectAsStateWithLifecycle()
     val snapshot by viewModel.playback.collectAsStateWithLifecycle()
@@ -134,6 +138,11 @@ fun SonoraAppRoot(
     val lyricsLoading by viewModel.lyricsLoading.collectAsStateWithLifecycle()
     val showYouTubeLogin by viewModel.showYouTubeLogin.collectAsStateWithLifecycle()
     val pendingAddTrack by viewModel.pendingAddTrack.collectAsStateWithLifecycle()
+    val editableProviderPlaylists by viewModel.editableProviderPlaylists.collectAsStateWithLifecycle()
+    val pendingImportPreview by viewModel.pendingImportPreview.collectAsStateWithLifecycle()
+    var sharingTarget by remember { mutableStateOf<Pair<uniffi.sonora_android_core.PlaylistDto, List<uniffi.sonora_android_core.TrackDto>>?>(null) }
+    var showImportChooser by remember { mutableStateOf(false) }
+    var importUrlInput by remember { mutableStateOf("") }
     val logs by viewModel.logs.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val soloistStatus by viewModel.soloistStatus.collectAsStateWithLifecycle()
@@ -145,6 +154,7 @@ fun SonoraAppRoot(
     val vaultUsage by viewModel.vaultUsage.collectAsStateWithLifecycle()
     val downloadedTracks by viewModel.downloadedTracks.collectAsStateWithLifecycle()
     val downloadedKeys by viewModel.downloadedKeys.collectAsStateWithLifecycle()
+    val unavailableDownloadKeys by viewModel.unavailableDownloadKeys.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
     val manualOfflineMode by viewModel.manualOfflineMode.collectAsStateWithLifecycle()
     val isNetworkAvailable by viewModel.isNetworkAvailable.collectAsStateWithLifecycle()
@@ -304,10 +314,15 @@ fun SonoraAppRoot(
                             onAddToMixedPlaylist = viewModel::requestAddToMixedPlaylist,
                             onRemoveFromMixedPlaylist = viewModel::removeTrackFromMixedPlaylist,
                             onRenameMixedPlaylist = viewModel::renameMixedPlaylist,
+                            onRemoveFromProviderPlaylist = viewModel::removeTrackFromProviderPlaylist,
+                            onRenameProviderPlaylist = viewModel::renameProviderPlaylist,
+                            onDeleteProviderPlaylist = viewModel::deleteProviderPlaylist,
+                            onSharePlaylist = { pl, tr -> sharingTarget = pl to tr },
                             onOpenAlbum = { album -> viewModel.openAlbum(album.source, album.id) },
                             onPlayRadio = viewModel::playRadio,
                             downloadedKeys = downloadedKeys,
                             downloadingKeys = downloadProgress.downloadingKeys,
+                            unavailableDownloadKeys = unavailableDownloadKeys,
                             onDownloadTrack = viewModel::downloadTrack,
                             onDownloadCollection = viewModel::downloadTracks,
                             onRemoveDownload = viewModel::removeDownload,
@@ -400,6 +415,8 @@ fun SonoraAppRoot(
                                     onRemoveSafRoot = viewModel::removeSafRoot,
                                     onCreateMixedPlaylist = viewModel::createMixedPlaylist,
                                     onDeleteMixedPlaylist = viewModel::deleteMixedPlaylist,
+                                    onCreateProviderPlaylist = viewModel::createProviderPlaylist,
+                                    onImportPlaylist = { showImportChooser = true },
                                 )
                             }
 
@@ -508,8 +525,15 @@ fun SonoraAppRoot(
         AddToMixedPlaylistSheet(
             track = trackToAdd,
             playlists = mixedPlaylists,
+            providerPlaylists = editableProviderPlaylists,
             onSelectPlaylist = { pl -> viewModel.addTrackToMixedPlaylist(pl.id, trackToAdd) },
             onCreatePlaylistAndAdd = { name -> viewModel.createMixedPlaylistAndAdd(name, trackToAdd) },
+            onSelectProviderPlaylist = { pl ->
+                viewModel.addTrackToProviderPlaylist(pl.source, pl.id, trackToAdd)
+            },
+            onCreateProviderPlaylistAndAdd = { src, name ->
+                viewModel.createProviderPlaylistAndAdd(src, name, trackToAdd)
+            },
             onDismiss = viewModel::dismissAddToMixedPlaylist,
         )
     }
@@ -518,6 +542,83 @@ fun SonoraAppRoot(
         YouTubeSignInDialog(
             onCookiesCaptured = viewModel::submitYouTubeCookies,
             onDismiss = viewModel::dismissYouTubeSignIn,
+        )
+    }
+
+    sharingTarget?.let { (pl, tr) ->
+        io.github.jaimepa17.sonoraremix.social.SharePlaylistSheet(
+            playlist = pl,
+            tracks = tr,
+            downloadedKeys = downloadedKeys,
+            onDownloadMissing = viewModel::downloadTracks,
+            onBuildOfflinePack = { onProg -> viewModel.buildOfflinePack(pl, tr, onProg) },
+            onShowMessage = viewModel::showMessage,
+            onDismiss = { sharingTarget = null },
+        )
+    }
+
+    pendingImportPreview?.let { preview ->
+        val hasSpotify = providers.any {
+            it.source == uniffi.sonora_android_core.SourceKind.SPOTIFY &&
+                it.authState == uniffi.sonora_android_core.AuthState.SIGNED_IN
+        }
+        val hasYouTube = providers.any {
+            it.source == uniffi.sonora_android_core.SourceKind.YOU_TUBE &&
+                it.authState == uniffi.sonora_android_core.AuthState.SIGNED_IN
+        }
+        io.github.jaimepa17.sonoraremix.social.ImportPlaylistDialog(
+            preview = preview,
+            hasSpotify = hasSpotify,
+            hasYouTube = hasYouTube,
+            onConfirmImport = viewModel::confirmImportPlaylist,
+            onDismiss = viewModel::dismissImportPreview,
+        )
+    }
+
+    if (showImportChooser) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showImportChooser = false },
+            title = { Text("Importar playlist") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            showImportChooser = false
+                            onPickImportFile()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Abrir archivo (.sonora / .sonorapack)")
+                    }
+                    androidx.compose.material3.OutlinedTextField(
+                        value = importUrlInput,
+                        onValueChange = { importUrlInput = it },
+                        placeholder = { Text("https://sonoraremix.jgxdigital.com/s/...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val url = importUrlInput.trim()
+                        if (url.isNotEmpty()) {
+                            showImportChooser = false
+                            importUrlInput = ""
+                            viewModel.handleIncomingShareUrl(url)
+                        }
+                    },
+                    enabled = importUrlInput.isNotBlank(),
+                ) {
+                    Text("Importar enlace")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImportChooser = false }) {
+                    Text("Cancelar")
+                }
+            },
         )
     }
 }

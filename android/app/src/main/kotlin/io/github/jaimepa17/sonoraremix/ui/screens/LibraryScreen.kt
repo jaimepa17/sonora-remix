@@ -97,10 +97,15 @@ fun LibraryScreen(
     onRemoveSafRoot: (String) -> Unit,
     onCreateMixedPlaylist: (String) -> Unit,
     onDeleteMixedPlaylist: (String) -> Unit,
+    onCreateProviderPlaylist: (SourceKind, String) -> Unit = { _, _ -> },
+    onImportPlaylist: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
+    var showCreateProviderDialog by remember { mutableStateOf(false) }
+    var newProviderPlaylistName by remember { mutableStateOf("") }
+    var pendingDeleteMixedId by remember { mutableStateOf<String?>(null) }
 
     if (showCreateDialog) {
         AlertDialog(
@@ -131,6 +136,65 @@ fun LibraryScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showCreateDialog = false }) {
+                    Text("Cancelar")
+                }
+            },
+        )
+    }
+
+    if (showCreateProviderDialog && (source == SourceKind.SPOTIFY || source == SourceKind.YOU_TUBE)) {
+        val sourceLabel = if (source == SourceKind.SPOTIFY) "Spotify" else "YouTube Music"
+        AlertDialog(
+            onDismissRequest = { showCreateProviderDialog = false },
+            title = { Text("Nueva playlist en $sourceLabel") },
+            text = {
+                OutlinedTextField(
+                    value = newProviderPlaylistName,
+                    onValueChange = { newProviderPlaylistName = it },
+                    placeholder = { Text("Nombre de la playlist") },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val name = newProviderPlaylistName.trim()
+                        if (name.isNotEmpty()) {
+                            onCreateProviderPlaylist(source, name)
+                            newProviderPlaylistName = ""
+                            showCreateProviderDialog = false
+                        }
+                    },
+                    enabled = newProviderPlaylistName.isNotBlank(),
+                ) {
+                    Text("Crear")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateProviderDialog = false }) {
+                    Text("Cancelar")
+                }
+            },
+        )
+    }
+
+    pendingDeleteMixedId?.let { deleteId ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteMixedId = null },
+            title = { Text("Eliminar playlist mixta") },
+            text = { Text("¿Seguro que quieres eliminar esta playlist?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteMixedId = null
+                        onDeleteMixedPlaylist(deleteId)
+                    },
+                ) {
+                    Text("Eliminar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteMixedId = null }) {
                     Text("Cancelar")
                 }
             },
@@ -306,6 +370,29 @@ fun LibraryScreen(
                 }
 
                 LibraryTab.PLAYLISTS -> {
+                    if (source == SourceKind.SPOTIFY || source == SourceKind.YOU_TUBE) {
+                        val sourceLabel = if (source == SourceKind.SPOTIFY) "Spotify" else "YouTube Music"
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Tus playlists en $sourceLabel",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Button(onClick = { showCreateProviderDialog = true }) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Text(" Nueva", modifier = Modifier.padding(start = 4.dp))
+                                }
+                            }
+                        }
+                    }
                     if (playlists.isEmpty() && !isLoading) {
                         item { EmptyLibraryNote("No hay playlists en esta fuente.") }
                     } else {
@@ -394,7 +481,7 @@ fun LibraryScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 20.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
@@ -403,6 +490,9 @@ fun LibraryScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
                             )
+                            OutlinedButton(onClick = onImportPlaylist) {
+                                Text("Importar")
+                            }
                             Button(onClick = { showCreateDialog = true }) {
                                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Text(" Nueva", modifier = Modifier.padding(start = 4.dp))
@@ -426,7 +516,7 @@ fun LibraryScreen(
                                     )
                                 },
                                 trailingContent = {
-                                    IconButton(onClick = { onDeleteMixedPlaylist(playlist.id) }) {
+                                    IconButton(onClick = { pendingDeleteMixedId = playlist.id }) {
                                         Icon(
                                             imageVector = Icons.Rounded.Delete,
                                             contentDescription = "Eliminar playlist",

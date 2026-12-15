@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "sonora-remix-share",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-04-01",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "routes": [
+    {
+      "pattern": "sonoraremix.jgxdigital.com",
+      "custom_domain": true
+    }
+  ],
+  "vars": {
+    "ANDROID_CERT_SHA256": "00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00"
+  },
+  "kv_namespaces": [
+    {
+      "binding": "PLAYLISTS_KV",
+      "id": "ba556c4f95cd461286a6b7125155568b"
+    }
+  ]
+}

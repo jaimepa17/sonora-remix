@@ -37,8 +37,8 @@ android {
     applicationId = "io.github.jaimepa17.sonoraremix"
     minSdk = 26
     targetSdk = 35
-    versionCode = providers.environmentVariable("SONORA_VERSION_CODE").orNull?.toIntOrNull() ?: 2040
-    versionName = providers.environmentVariable("SONORA_VERSION_NAME").orNull ?: "0.2.4"
+    versionCode = providers.environmentVariable("SONORA_VERSION_CODE").orNull?.toIntOrNull() ?: 2050
+    versionName = providers.environmentVariable("SONORA_VERSION_NAME").orNull ?: "0.2.5"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -139,6 +139,7 @@ dependencies {
   // Local tests: jUnit, coroutines, Android runner
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
+  testImplementation("org.json:json:20240303")
 
   // Instrumented tests: jUnit rules and runners
   androidTestImplementation(libs.androidx.test.core)
@@ -150,4 +151,7 @@ dependencies {
   implementation(libs.androidx.navigation3.ui)
   implementation(libs.androidx.navigation3.runtime)
   implementation(libs.androidx.lifecycle.viewmodel.navigation3)
+
+  // QR generation
+  implementation(libs.zxing.core)
 }

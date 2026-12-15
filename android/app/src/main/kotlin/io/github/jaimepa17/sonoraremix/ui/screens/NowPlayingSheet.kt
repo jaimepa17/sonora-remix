@@ -686,7 +686,7 @@ private fun PlayerTabContent(
                         )
                     }
                 }
-                if (track.source == SourceKind.YOU_TUBE) {
+                if (track.source == SourceKind.YOU_TUBE || track.source == SourceKind.SPOTIFY) {
                     IconButton(
                         onClick = {
                             if (isDownloaded) onRemoveDownload(track) else if (!isDownloading) onDownloadTrack(track)

@@ -1233,6 +1233,149 @@ impl SonoraCore {
         })
     }
 
+    /// Creates a new playlist on `source` (Spotify or YouTube Music).
+    pub fn create_provider_playlist(
+        &self,
+        source: SourceKind,
+        name: String,
+    ) -> Result<PlaylistDto, CoreError> {
+        if source == SourceKind::Local {
+            return Err(CoreError::message(
+                "usa create_mixed_playlist para playlists locales o mixtas",
+            ));
+        }
+        let trimmed = name.trim().to_owned();
+        if trimmed.is_empty() {
+            return Err(CoreError::message("el nombre de la playlist no puede estar vacío"));
+        }
+        let created = self.runtime.block_on(async {
+            let session = self.require_session(source).await?;
+            let id = session.api.create_playlist(&trimmed).await?;
+            let dto = match session.api.playlist(&id).await {
+                Ok(detail) => PlaylistDto::from_playlist(&detail.playlist, source),
+                Err(_) => {
+                    let item_id = music::ItemId::provider(&id);
+                    PlaylistDto {
+                        id: item_id.to_string(),
+                        source,
+                        name: trimmed.clone(),
+                        owner: session.profile.display_name.clone(),
+                        cover_url: None,
+                        track_count: 0,
+                        mixed: false,
+                        editable: true,
+                        owned: true,
+                        share_url: match source {
+                            SourceKind::Spotify => {
+                                Some(format!("https://open.spotify.com/playlist/{id}"))
+                            }
+                            SourceKind::YouTube => {
+                                Some(format!("https://music.youtube.com/playlist?list={id}"))
+                            }
+                            SourceKind::Local => None,
+                        },
+                    }
+                }
+            };
+            Ok::<_, CoreError>(dto)
+        })?;
+        self.invalidate_playlist_cache(source, None);
+        Ok(created)
+    }
+
+    /// Renames an editable playlist on `source` (Spotify or YouTube Music).
+    pub fn rename_provider_playlist(
+        &self,
+        source: SourceKind,
+        playlist_id: String,
+        name: String,
+    ) -> Result<(), CoreError> {
+        if source == SourceKind::Local {
+            return self.rename_mixed_playlist(playlist_id, name);
+        }
+        let trimmed = name.trim().to_owned();
+        if trimmed.is_empty() {
+            return Err(CoreError::message("el nombre de la playlist no puede estar vacío"));
+        }
+        let raw_id = raw_item_id(&playlist_id);
+        self.runtime.block_on(async {
+            let session = self.require_session(source).await?;
+            session.api.rename_playlist(&raw_id, &trimmed).await?;
+            Ok::<_, CoreError>(())
+        })?;
+        self.invalidate_playlist_cache(source, Some(&playlist_id));
+        Ok(())
+    }
+
+    /// Deletes an editable playlist on `source` (Spotify or YouTube Music).
+    pub fn delete_provider_playlist(
+        &self,
+        source: SourceKind,
+        playlist_id: String,
+    ) -> Result<(), CoreError> {
+        if source == SourceKind::Local {
+            return self.delete_mixed_playlist(playlist_id);
+        }
+        let raw_id = raw_item_id(&playlist_id);
+        self.runtime.block_on(async {
+            let session = self.require_session(source).await?;
+            session.api.delete_playlist(&raw_id).await?;
+            Ok::<_, CoreError>(())
+        })?;
+        self.invalidate_playlist_cache(source, Some(&playlist_id));
+        Ok(())
+    }
+
+    /// Adds `track` to an editable playlist on `source` (must match `track.source`).
+    pub fn add_track_to_provider_playlist(
+        &self,
+        source: SourceKind,
+        playlist_id: String,
+        track: TrackDto,
+    ) -> Result<(), CoreError> {
+        if source == SourceKind::Local {
+            return self.add_tracks_to_mixed_playlist(playlist_id, vec![track]);
+        }
+        if track.source != source {
+            return Err(CoreError::message(
+                "Solo puedes añadir canciones de la misma fuente a esta playlist; usa una playlist mixta para combinar fuentes",
+            ));
+        }
+        let raw_pl = raw_item_id(&playlist_id);
+        let raw_tr = raw_track_id(&track.id);
+        self.runtime.block_on(async {
+            let session = self.require_session(source).await?;
+            session.api.add_track_to_playlist(&raw_pl, &raw_tr).await?;
+            Ok::<_, CoreError>(())
+        })?;
+        self.invalidate_playlist_cache(source, Some(&playlist_id));
+        Ok(())
+    }
+
+    /// Removes `track_id` from an editable playlist on `source`.
+    pub fn remove_track_from_provider_playlist(
+        &self,
+        source: SourceKind,
+        playlist_id: String,
+        track_id: String,
+    ) -> Result<(), CoreError> {
+        if source == SourceKind::Local {
+            return self.remove_track_from_mixed_playlist(playlist_id, source, track_id);
+        }
+        let raw_pl = raw_item_id(&playlist_id);
+        let raw_tr = raw_track_id(&track_id);
+        self.runtime.block_on(async {
+            let session = self.require_session(source).await?;
+            session
+                .api
+                .remove_track_from_playlist(&raw_pl, &raw_tr)
+                .await?;
+            Ok::<_, CoreError>(())
+        })?;
+        self.invalidate_playlist_cache(source, Some(&playlist_id));
+        Ok(())
+    }
+
     /// Lists SAF folders or file batches imported by the listener.
     pub fn list_saf_roots(&self) -> Result<Vec<SafRootDto>, CoreError> {
         Ok(self
@@ -1569,38 +1712,85 @@ impl SonoraCore {
             SourceKind::Local => false,
             SourceKind::YouTube => true,
             SourceKind::Spotify => self.runtime.block_on(async {
-                self.providers
-                    .read()
-                    .await
+                let guard = self.providers.read().await;
+                let has_yt = guard.youtube.is_some();
+                let native_spotify = guard
                     .spotify
                     .as_ref()
-                    .is_none_or(|s| !soloist::ready_for(&s.profile.id))
+                    .is_none_or(|s| !soloist::ready_for(&s.profile.id));
+                has_yt || native_spotify
             }),
         }
     }
 
     /// Downloads `track` into the encrypted offline vault and records its metadata.
+    ///
+    /// For Spotify tracks when Soloist is active (or native keys are unavailable), resolves an
+    /// exact studio match on YouTube Music and stores the encrypted audio in the YouTube vault
+    /// shelf mapped back to the original Spotify track.
     pub fn download_track(&self, track: TrackDto) -> Result<(), CoreError> {
-        if !self.source_supports_downloads(track.source) {
+        if track.source == SourceKind::Local {
             return Err(CoreError::message(
-                "esta fuente usa caché interna y no admite descargas al vault",
+                "las pistas locales ya están en el dispositivo",
             ));
         }
-        let slug = match track.source {
-            SourceKind::Spotify => "spotify",
-            SourceKind::YouTube => "youtube",
-            SourceKind::Local => {
-                return Err(CoreError::message(
-                    "las pistas locales ya están en el dispositivo",
-                ));
+
+        let (vault_source, vault_track_id, vault_id_obj) = match track.source {
+            SourceKind::YouTube => {
+                let id = TrackId::from(track.id.as_str());
+                let raw_id = id.provider().unwrap_or(track.id.as_str()).to_owned();
+                (SourceKind::YouTube, raw_id, id)
             }
+            SourceKind::Spotify => {
+                let (has_yt, use_native_spotify) = self.runtime.block_on(async {
+                    let guard = self.providers.read().await;
+                    let has_yt = guard.youtube.is_some();
+                    let native = guard
+                        .spotify
+                        .as_ref()
+                        .is_some_and(|s| !soloist::ready_for(&s.profile.id));
+                    (has_yt, native)
+                });
+                if use_native_spotify {
+                    let id = TrackId::from(track.id.as_str());
+                    let raw_id = id.provider().unwrap_or(track.id.as_str()).to_owned();
+                    (SourceKind::Spotify, raw_id, id)
+                } else if has_yt {
+                    let query = crate::yt_match::build_youtube_search_query(&track);
+                    let matched = self.runtime.block_on(async {
+                        let yt = self.require_session(SourceKind::YouTube).await?;
+                        let candidates = yt.api.search(&query).await?;
+                        let picked = crate::yt_match::find_exact_youtube_match(&track, &candidates)
+                            .cloned();
+                        Ok::<_, CoreError>(picked)
+                    })?;
+                    let Some(yt_track) = matched else {
+                        return Err(CoreError::message(
+                            "[UNAVAILABLE] Descarga no habilitada para esta música (sin coincidencia exacta en YouTube Music)",
+                        ));
+                    };
+                    let Some(yt_id) = yt_track.id else {
+                        return Err(CoreError::message(
+                            "[UNAVAILABLE] Descarga no habilitada para esta música",
+                        ));
+                    };
+                    let raw_yt = yt_id.provider().unwrap_or_default().to_owned();
+                    (SourceKind::YouTube, raw_yt, yt_id)
+                } else {
+                    return Err(CoreError::message(
+                        "Conecta YouTube Music en Ajustes para descargar canciones de Spotify",
+                    ));
+                }
+            }
+            SourceKind::Local => unreachable!(),
         };
+
+        let slug = vault_slug(vault_source)
+            .ok_or_else(|| CoreError::message("fuente sin soporte de vault"))?;
         let shelf = self.vault.shelf(slug);
-        let id = TrackId::from(track.id.as_str());
-        let raw_id = id.provider().unwrap_or(track.id.as_str()).to_owned();
-        shelf.want(&raw_id, None);
+        shelf.want(&vault_track_id, None);
         let res = self.runtime.block_on(async {
-            let session = self.require_session(track.source).await?;
+            let session = self.require_session(vault_source).await?;
             let equalizer = EqualizerWriter::new(false, Curve::bands(&[0.0; 10])).reader();
             let config = PlaybackConfig {
                 tuning: Tuning::default(),
@@ -1613,24 +1803,35 @@ impl SonoraCore {
             };
             let (player, _) = session.playback.start(config);
             let outcome = player
-                .download(&id, Default::default())
+                .download(&vault_id_obj, Default::default())
                 .await
                 .map_err(|e| CoreError::message(format!("no se pudo descargar: {e:#}")));
             player.stop();
             outcome
         });
         if res.is_err() {
-            shelf.unwant(&raw_id);
+            shelf.unwant(&vault_track_id);
             return res;
         }
         let conn = self.database.open()?;
         ensure_downloads_table(&conn)?;
         let json = serde_json::to_string(&track).context("cannot serialize downloaded track")?;
         conn.execute(
-            "INSERT INTO android_downloads (source, track_id, track_json, saved_at)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(source, track_id) DO UPDATE SET track_json = excluded.track_json, saved_at = excluded.saved_at",
-            params![format!("{:?}", track.source), track.id, json, now_epoch_secs()],
+            "INSERT INTO android_downloads (source, track_id, track_json, saved_at, vault_source, vault_track_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(source, track_id) DO UPDATE SET
+                track_json = excluded.track_json,
+                saved_at = excluded.saved_at,
+                vault_source = excluded.vault_source,
+                vault_track_id = excluded.vault_track_id",
+            params![
+                format!("{:?}", track.source),
+                track.id,
+                json,
+                now_epoch_secs(),
+                format!("{vault_source:?}"),
+                vault_track_id
+            ],
         )
         .context("cannot save downloaded track metadata")?;
         let lyrics_key = format!("android:v1:lyrics:{:?}:{}", track.source, track.id);
@@ -1642,34 +1843,52 @@ impl SonoraCore {
         Ok(())
     }
 
-    /// Removes `track_id` from the offline vault and metadata store.
+    /// Removes `track_id` from the offline vault (if unshared) and metadata store.
     pub fn remove_download(&self, source: SourceKind, track_id: String) -> Result<(), CoreError> {
-        let slug = match source {
-            SourceKind::Spotify => "spotify",
-            SourceKind::YouTube => "youtube",
-            SourceKind::Local => return Ok(()),
-        };
-        let id = TrackId::from(track_id.as_str());
-        let raw_id = id.provider().unwrap_or(track_id.as_str());
-        self.vault.shelf(slug).discard(raw_id);
+        if source == SourceKind::Local {
+            return Ok(());
+        }
         let conn = self.database.open()?;
         ensure_downloads_table(&conn)?;
+        let vault_ref = resolve_download_vault_ref(&conn, source, &track_id);
         conn.execute(
             "DELETE FROM android_downloads WHERE source = ?1 AND track_id = ?2",
             params![format!("{source:?}"), track_id],
         )
         .context("cannot delete downloaded track metadata")?;
+
+        if let Some((v_src, v_id)) = vault_ref
+            && let Some(slug) = vault_slug(v_src)
+        {
+            let remaining: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM android_downloads
+                     WHERE COALESCE(vault_source, source) = ?1
+                       AND COALESCE(vault_track_id, track_id) = ?2",
+                    params![format!("{v_src:?}"), v_id],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            if remaining == 0 {
+                self.vault.shelf(slug).discard(&v_id);
+            }
+        }
         Ok(())
     }
 
     /// Lists all tracks saved in the offline downloads store, verified against the Vault.
     pub fn downloaded_tracks(&self) -> Result<Vec<TrackDto>, CoreError> {
-        let shelf = self.vault.shelf("youtube");
-        self.runtime.block_on(shelf.settle());
+        self.runtime.block_on(async {
+            self.vault.shelf("youtube").settle().await;
+            self.vault.shelf("spotify").settle().await;
+        });
         let conn = self.database.open()?;
         ensure_downloads_table(&conn)?;
         let mut stmt = conn
-            .prepare("SELECT source, track_id, track_json FROM android_downloads ORDER BY saved_at DESC")
+            .prepare(
+                "SELECT source, track_id, track_json, vault_source, vault_track_id
+                 FROM android_downloads ORDER BY saved_at DESC",
+            )
             .context("cannot query downloaded tracks")?;
         let rows = stmt
             .query_map([], |row| {
@@ -1677,21 +1896,29 @@ impl SonoraCore {
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
                 ))
             })
             .context("cannot read downloaded tracks")?;
         let mut tracks = Vec::new();
         let mut stale = Vec::new();
         for row in rows {
-            if let Ok((src_str, track_id, json)) = row {
-                if let Ok(track) = serde_json::from_str::<TrackDto>(&json)
-                    && let Some(slug) = vault_slug(track.source)
-                    && self.vault.shelf(slug).holds(&raw_track_id(&track.id))
-                {
-                    tracks.push(track);
-                } else {
-                    stale.push((src_str, track_id));
+            if let Ok((src_str, track_id, json, v_src_str, v_id_opt)) = row {
+                if let Ok(track) = serde_json::from_str::<TrackDto>(&json) {
+                    let v_src = v_src_str
+                        .as_deref()
+                        .and_then(parse_source_kind_str)
+                        .unwrap_or(track.source);
+                    let v_id = v_id_opt.unwrap_or_else(|| raw_track_id(&track.id));
+                    if let Some(slug) = vault_slug(v_src)
+                        && self.vault.shelf(slug).holds(&v_id)
+                    {
+                        tracks.push(track);
+                        continue;
+                    }
                 }
+                stale.push((src_str, track_id));
             }
         }
         for (src_str, track_id) in stale {
@@ -1705,26 +1932,21 @@ impl SonoraCore {
 
     /// Returns whether `track_id` is present in both the Vault and offline downloads store.
     pub fn is_track_downloaded(&self, source: SourceKind, track_id: String) -> bool {
-        let Some(slug) = vault_slug(source) else {
-            return false;
-        };
-        let shelf = self.vault.shelf(slug);
-        self.runtime.block_on(shelf.settle());
-        if !shelf.holds(&raw_track_id(&track_id)) {
-            return false;
-        }
         let Ok(conn) = self.database.open() else {
             return false;
         };
         if ensure_downloads_table(&conn).is_err() {
             return false;
         }
-        conn.query_row(
-            "SELECT 1 FROM android_downloads WHERE source = ?1 AND track_id = ?2 LIMIT 1",
-            params![format!("{source:?}"), track_id],
-            |_| Ok(()),
-        )
-        .is_ok()
+        let Some((v_src, v_id)) = resolve_download_vault_ref(&conn, source, &track_id) else {
+            return false;
+        };
+        let Some(slug) = vault_slug(v_src) else {
+            return false;
+        };
+        let shelf = self.vault.shelf(slug);
+        self.runtime.block_on(shelf.settle());
+        shelf.holds(&v_id)
     }
 
     /// Returns disk usage in bytes for the audio cache and offline downloads.
@@ -1749,6 +1971,99 @@ impl SonoraCore {
         conn.execute("DELETE FROM android_downloads", [])
             .context("cannot clear downloaded tracks metadata")?;
         Ok(())
+    }
+
+    /// Exports a downloaded track's decrypted audio from the Vault to `dest_path`.
+    /// Returns `Ok(false)` if the track is not currently downloaded in the Vault.
+    pub fn export_downloaded_audio(
+        &self,
+        source: SourceKind,
+        track_id: String,
+        dest_path: String,
+    ) -> Result<bool, CoreError> {
+        use std::io::Read as _;
+
+        if source == SourceKind::Local {
+            return Ok(false);
+        }
+        let conn = self.database.open()?;
+        ensure_downloads_table(&conn)?;
+        let Some((v_src, v_id)) = resolve_download_vault_ref(&conn, source, &track_id) else {
+            return Ok(false);
+        };
+        let Some(slug) = vault_slug(v_src) else {
+            return Ok(false);
+        };
+        let shelf = self.vault.shelf(slug);
+        self.runtime.block_on(shelf.settle());
+        let Some((_facts, mut reader)) = shelf.open_pinned(&v_id) else {
+            return Ok(false);
+        };
+        let dest = std::path::PathBuf::from(&dest_path);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).context("cannot create export directory")?;
+        }
+        let mut out = std::fs::File::create(&dest).context("cannot create exported audio file")?;
+        let mut buf = [0u8; 32 * 1024];
+        loop {
+            let n = reader.read(&mut buf).context("cannot read vault audio")?;
+            if n == 0 {
+                break;
+            }
+            std::io::Write::write_all(&mut out, &buf[..n])
+                .context("cannot write exported audio file")?;
+        }
+        Ok(true)
+    }
+
+    /// Returns cached lyrics JSON for `(source, track_id)` if available.
+    pub fn cached_lyrics_json(&self, source: SourceKind, track_id: String) -> Option<String> {
+        let key = format!("android:v1:lyrics:{source:?}:{track_id}");
+        self.cache
+            .read(&key, |raw| raw.to_owned())
+            .ok()
+            .flatten()
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Imports a shared playlist as a new mixed playlist and caches any bundled lyrics.
+    pub fn import_shared_playlist(
+        &self,
+        name: String,
+        tracks: Vec<TrackDto>,
+        lyrics_entries: Vec<crate::models::ImportedLyricDto>,
+    ) -> Result<PlaylistDto, CoreError> {
+        let created = self.create_mixed_playlist(name)?;
+        if !tracks.is_empty() {
+            self.add_tracks_to_mixed_playlist(created.id.clone(), tracks)?;
+        }
+        let now = now_epoch_secs();
+        for entry in lyrics_entries {
+            if !entry.lyrics_json.is_empty() {
+                let key = format!("android:v1:lyrics:{:?}:{}", entry.source, entry.track_id);
+                let _ = self.cache.write_newer(&key, &entry.lyrics_json, now);
+            }
+        }
+        self.runtime.block_on(async {
+            let api = self.providers.read().await.local_api.clone();
+            let detail = api.playlist(&created.id).await?;
+            Ok::<_, CoreError>(PlaylistDto::from_playlist(&detail.playlist, SourceKind::Local))
+        })
+    }
+
+    /// Resolves an exact YouTube Music equivalent for a Spotify track during playlist import.
+    pub fn resolve_youtube_match(&self, track: TrackDto) -> Result<Option<TrackDto>, CoreError> {
+        if track.source != SourceKind::Spotify {
+            return Ok(Some(track));
+        }
+        let query = crate::yt_match::build_youtube_search_query(&track);
+        self.runtime.block_on(async {
+            let yt = self.require_session(SourceKind::YouTube).await?;
+            let candidates = yt.api.search(&query).await?;
+            let picked = crate::yt_match::find_exact_youtube_match(&track, &candidates)
+                .map(|t| TrackDto::from_track(t, SourceKind::YouTube));
+            Ok(picked)
+        })
     }
 
     /// Returns the latest playback state snapshot immediately.
@@ -2490,9 +2805,28 @@ impl PlaybackActor {
             prev_engine.stop();
         }
 
+        let offline = self.offline_mode.load(Ordering::Relaxed);
+        let mut engine_source = target_source;
+        let mut playback_track_id = track_id.clone();
+
         if target_source == SourceKind::Spotify
+            && (offline || self.spotify_keys_denied || self.providers.read().await.spotify.is_none())
+            && let Ok(conn) = self.database.open()
+            && let Some((v_src, v_id)) =
+                resolve_download_vault_ref(&conn, SourceKind::Spotify, &track_id.to_string())
+            && let Some(slug) = vault_slug(v_src)
+        {
+            let shelf = self.vault.shelf(slug);
+            shelf.settle().await;
+            if shelf.holds(&v_id) {
+                engine_source = v_src;
+                playback_track_id = TrackId::from(v_id.as_str());
+            }
+        }
+
+        if engine_source == SourceKind::Spotify
             && self.spotify_keys_denied
-            && let Some(_id) = track_id.provider()
+            && let Some(_id) = playback_track_id.provider()
         {
             let is_speech = self
                 .providers
@@ -2501,39 +2835,38 @@ impl PlaybackActor {
                 .spotify
                 .as_ref()
                 .and_then(|s| s.features.get::<dyn Dj>())
-                .is_some_and(|dj| dj.speaks(&track_id));
+                .is_some_and(|dj| dj.speaks(&playback_track_id));
             if !is_speech {
                 self.fail_track("Spotify denied native audio playback on this device");
                 return;
             }
         }
 
-        let offline = self.offline_mode.load(Ordering::Relaxed);
-        let in_vault = if target_source != SourceKind::Local
-            && let Some(slug) = vault_slug(target_source)
+        let in_vault = if engine_source != SourceKind::Local
+            && let Some(slug) = vault_slug(engine_source)
         {
             let shelf = self.vault.shelf(slug);
             shelf.settle().await;
-            let raw = track_id.provider().unwrap_or_default();
+            let raw = playback_track_id.provider().unwrap_or_default();
             !raw.is_empty() && shelf.holds(raw)
         } else {
             false
         };
-        if target_source != SourceKind::Local && offline && !in_vault {
+        if engine_source != SourceKind::Local && offline && !in_vault {
             self.fail_track("Esta canción no está descargada para modo sin conexión");
             return;
         }
 
-        let Some((generation, _)) = self.ensure_engine(target_source).await else {
+        let Some((generation, _)) = self.ensure_engine(engine_source).await else {
             self.status = PlaybackStatus::Error;
-            let msg = format!("{target_source:?} playback unavailable — sign in first");
+            let msg = format!("{engine_source:?} playback unavailable — sign in first");
             self.error = Some(msg.clone());
             self.listener.on_toast(msg);
             self.publish();
             return;
         };
 
-        self.active_source = Some(target_source);
+        self.active_source = Some(engine_source);
         self.active_generation = generation;
         self.status = PlaybackStatus::Loading;
         self.position = at;
@@ -2548,26 +2881,26 @@ impl PlaybackActor {
                 .await
         };
 
-        let first_attempt = if let Some((_, _, engine)) = self.engines.get(&target_source) {
+        let first_attempt = if let Some((_, _, engine)) = self.engines.get(&engine_source) {
             engine.set_gain(effective_gain(self.volume, self.ducked));
             engine.repeat(self.repeat);
-            engine.load(&track_id, at, segue)
+            engine.load(&playback_track_id, at, segue)
         } else {
             Ok(())
         };
 
         if let Err(error) = first_attempt {
-            log::warn!("playback: {target_source:?} engine closed, respawning: {error:#}");
-            self.engines.remove(&target_source);
-            let Some((new_gen, _)) = self.ensure_engine(target_source).await else {
+            log::warn!("playback: {engine_source:?} engine closed, respawning: {error:#}");
+            self.engines.remove(&engine_source);
+            let Some((new_gen, _)) = self.ensure_engine(engine_source).await else {
                 self.fail_track(&format!("cannot start track: {error:#}"));
                 return;
             };
             self.active_generation = new_gen;
-            if let Some((_, _, engine)) = self.engines.get(&target_source) {
+            if let Some((_, _, engine)) = self.engines.get(&engine_source) {
                 engine.set_gain(effective_gain(self.volume, self.ducked));
                 engine.repeat(self.repeat);
-                if let Err(retry_error) = engine.load(&track_id, at, segue) {
+                if let Err(retry_error) = engine.load(&playback_track_id, at, segue) {
                     self.fail_track(&format!("cannot start track: {retry_error:#}"));
                     return;
                 }
@@ -3096,6 +3429,10 @@ fn raw_track_id(track_id: &str) -> String {
     id.provider().unwrap_or(track_id).to_owned()
 }
 
+fn raw_item_id(item_id: &str) -> String {
+    music::ItemId::read(item_id).to_string()
+}
+
 fn register_content_opener(opener: Arc<dyn FileOpener>) {
     #[cfg(unix)]
     {
@@ -3300,10 +3637,45 @@ fn ensure_downloads_table(conn: &rusqlite::Connection) -> Result<()> {
             track_id TEXT NOT NULL,
             track_json TEXT NOT NULL,
             saved_at INTEGER NOT NULL,
+            vault_source TEXT,
+            vault_track_id TEXT,
             PRIMARY KEY (source, track_id)
         );",
     )
-    .context("cannot initialize android_downloads table")
+    .context("cannot initialize android_downloads table")?;
+    let _ = conn.execute("ALTER TABLE android_downloads ADD COLUMN vault_source TEXT", []);
+    let _ = conn.execute("ALTER TABLE android_downloads ADD COLUMN vault_track_id TEXT", []);
+    Ok(())
+}
+
+fn parse_source_kind_str(raw: &str) -> Option<SourceKind> {
+    match raw {
+        "Spotify" => Some(SourceKind::Spotify),
+        "YouTube" => Some(SourceKind::YouTube),
+        "Local" => Some(SourceKind::Local),
+        _ => None,
+    }
+}
+
+fn resolve_download_vault_ref(
+    conn: &rusqlite::Connection,
+    source: SourceKind,
+    track_id: &str,
+) -> Option<(SourceKind, String)> {
+    conn.query_row(
+        "SELECT vault_source, vault_track_id FROM android_downloads WHERE source = ?1 AND track_id = ?2 LIMIT 1",
+        params![format!("{source:?}"), track_id],
+        |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?)),
+    )
+    .ok()
+    .map(|(v_src, v_id)| {
+        let resolved_src = v_src
+            .as_deref()
+            .and_then(parse_source_kind_str)
+            .unwrap_or(source);
+        let resolved_id = v_id.unwrap_or_else(|| raw_track_id(track_id));
+        (resolved_src, resolved_id)
+    })
 }
 
 fn now_epoch_secs() -> i64 {
@@ -3324,6 +3696,17 @@ impl SonoraCore {
     fn write_cached<T: serde::Serialize>(&self, key: &str, value: &T, started_at: i64) {
         if let Ok(json) = serde_json::to_string(value) {
             let _ = self.cache.write_newer(key, &json, started_at);
+        }
+    }
+
+    fn invalidate_playlist_cache(&self, source: SourceKind, playlist_id: Option<&str>) {
+        let _ = self
+            .cache
+            .write(&format!("android:v1:library:{source:?}:playlists"), "", 0);
+        if let Some(id) = playlist_id {
+            let _ = self
+                .cache
+                .write(&format!("android:v1:detail:{source:?}:playlist:{id}"), "", 0);
         }
     }
 }
@@ -3521,6 +3904,9 @@ mod tests {
             cover_url: None,
             track_count: 1,
             mixed: true,
+            editable: true,
+            owned: true,
+            share_url: None,
         }];
         let json = serde_json::to_string(&sample).unwrap();
         cache

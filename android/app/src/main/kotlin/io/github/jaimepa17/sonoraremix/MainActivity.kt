@@ -45,6 +45,13 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+    private val importPlaylistFileLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                viewModel.handleIncomingShareUri(uri)
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -68,7 +75,17 @@ class MainActivity : ComponentActivity() {
                     viewModel = viewModel,
                     onPickSafFolder = { safTreeLauncher.launch(null) },
                     onPickSafFiles = { safDocumentsLauncher.launch(arrayOf("audio/*")) },
+                    onPickImportFile = {
+                        importPlaylistFileLauncher.launch(
+                            arrayOf("application/octet-stream", "application/json", "application/zip", "*/*"),
+                        )
+                    },
                 )
+            }
+        }
+        intent?.data?.let { data ->
+            if (data.scheme != "sonoraremix" || data.host != "auth") {
+                viewModel.handleIncomingShareUri(data)
             }
         }
     }
@@ -78,6 +95,11 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         intent.getStringExtra(io.github.jaimepa17.sonoraremix.shortcuts.SonoraShortcuts.EXTRA_NAV_TARGET)
             ?.let { viewModel.handleShortcutTarget(it) }
+        intent.data?.let { data ->
+            if (data.scheme != "sonoraremix" || data.host != "auth") {
+                viewModel.handleIncomingShareUri(data)
+            }
+        }
     }
 
     private fun requestNotificationPermissionIfNeeded() {

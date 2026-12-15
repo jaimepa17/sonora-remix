@@ -226,6 +226,9 @@ pub struct PlaylistDto {
     pub cover_url: Option<String>,
     pub track_count: u32,
     pub mixed: bool,
+    pub editable: bool,
+    pub owned: bool,
+    pub share_url: Option<String>,
 }
 
 impl PlaylistDto {
@@ -239,7 +242,22 @@ impl PlaylistDto {
             cover_url: playlist.cover.clone(),
             track_count: playlist.track_count,
             mixed: playlist.mixed,
+            editable: playlist.mixed || playlist.takes_tracks(),
+            owned: playlist.owned || playlist.mixed,
+            share_url: playlist_share_url(source, &playlist.id, playlist.mixed),
         }
+    }
+}
+
+fn playlist_share_url(source: SourceKind, id: &music::ItemId, mixed: bool) -> Option<String> {
+    if mixed || source == SourceKind::Local {
+        return None;
+    }
+    let raw = id.to_string();
+    match source {
+        SourceKind::Spotify => Some(format!("https://open.spotify.com/playlist/{raw}")),
+        SourceKind::YouTube => Some(format!("https://music.youtube.com/playlist?list={raw}")),
+        SourceKind::Local => None,
     }
 }
 
@@ -319,6 +337,14 @@ pub struct SoloistStatusDto {
     pub ready: bool,
     pub wanted: bool,
     pub dashboard_url: String,
+}
+
+/// Serialized lyrics entry bundled inside a `.sonorapack` offline playlist archive.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Record)]
+pub struct ImportedLyricDto {
+    pub source: SourceKind,
+    pub track_id: String,
+    pub lyrics_json: String,
 }
 
 impl PlaylistDetailDto {

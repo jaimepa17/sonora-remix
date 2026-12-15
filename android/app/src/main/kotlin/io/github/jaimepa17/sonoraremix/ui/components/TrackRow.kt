@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.CircularProgressIndicator
@@ -61,6 +62,7 @@ fun TrackRow(
     onStartRadio: (() -> Unit)? = null,
     isDownloaded: Boolean = false,
     isDownloading: Boolean = false,
+    isDownloadUnavailable: Boolean = false,
     onDownload: (() -> Unit)? = null,
     onRemoveDownload: (() -> Unit)? = null,
 ) {
@@ -181,6 +183,13 @@ fun TrackRow(
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(14.dp),
                     )
+                } else if (isDownloadUnavailable) {
+                    Icon(
+                        imageVector = Icons.Rounded.CloudOff,
+                        contentDescription = "Descarga no habilitada",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        modifier = Modifier.size(14.dp),
+                    )
                 }
                 Text(
                     text = subtitle,
@@ -237,7 +246,7 @@ fun TrackRow(
                     )
                 }
                 DropdownMenuItem(
-                    text = { Text("Añadir a playlist mixta") },
+                    text = { Text("Añadir a playlist") },
                     onClick = {
                         menuOpen = false
                         onAddToMixedPlaylist()
@@ -260,7 +269,13 @@ fun TrackRow(
                             onRemoveDownload()
                         },
                     )
-                } else if (!isDownloaded && onDownload != null && track.source == SourceKind.YOU_TUBE) {
+                } else if (isDownloadUnavailable) {
+                    DropdownMenuItem(
+                        text = { Text("Descarga no habilitada") },
+                        enabled = false,
+                        onClick = { menuOpen = false },
+                    )
+                } else if (!isDownloaded && onDownload != null && (track.source == SourceKind.YOU_TUBE || track.source == SourceKind.SPOTIFY)) {
                     DropdownMenuItem(
                         text = { Text("Descargar sin conexión") },
                         onClick = {

@@ -21,10 +21,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -55,6 +57,7 @@ import io.github.jaimepa17.sonoraremix.ui.components.ArtworkImage
 import io.github.jaimepa17.sonoraremix.ui.components.SourceBadge
 import io.github.jaimepa17.sonoraremix.ui.components.TrackRow
 import uniffi.sonora_android_core.AlbumDto
+import uniffi.sonora_android_core.PlaylistDto
 import uniffi.sonora_android_core.SourceKind
 import uniffi.sonora_android_core.TrackDto
 
@@ -72,10 +75,15 @@ fun DetailScreen(
     onAddToMixedPlaylist: (TrackDto) -> Unit,
     onRemoveFromMixedPlaylist: (playlistId: String, TrackDto) -> Unit,
     onRenameMixedPlaylist: (playlistId: String, newName: String) -> Unit,
+    onRemoveFromProviderPlaylist: (SourceKind, String, TrackDto) -> Unit = { _, _, _ -> },
+    onRenameProviderPlaylist: (SourceKind, String, String) -> Unit = { _, _, _ -> },
+    onDeleteProviderPlaylist: (SourceKind, String) -> Unit = { _, _ -> },
+    onSharePlaylist: (PlaylistDto, List<TrackDto>) -> Unit = { _, _ -> },
     onOpenAlbum: (AlbumDto) -> Unit,
     onPlayRadio: (TrackDto) -> Unit = {},
     downloadedKeys: Set<String> = emptySet(),
     downloadingKeys: Set<String> = emptySet(),
+    unavailableDownloadKeys: Set<String> = emptySet(),
     onDownloadTrack: (TrackDto) -> Unit = {},
     onDownloadCollection: (List<TrackDto>, String) -> Unit = { _, _ -> },
     onRemoveDownload: (TrackDto) -> Unit = {},
@@ -154,6 +162,7 @@ fun DetailScreen(
                     onPlayRadio = onPlayRadio,
                     downloadedKeys = downloadedKeys,
                     downloadingKeys = downloadingKeys,
+                    unavailableDownloadKeys = unavailableDownloadKeys,
                     onDownloadTrack = onDownloadTrack,
                     onDownloadCollection = onDownloadCollection,
                     onRemoveDownload = onRemoveDownload,
@@ -166,7 +175,9 @@ fun DetailScreen(
             is DetailUiState.Playlist -> {
                 val detail = state.detail
                 var showRename by remember(detail.playlist.id) { mutableStateOf(false) }
-                var renamedText by remember(detail.playlist.name) { mutableStateOf(detail.playlist.name) }
+                var renamedText by remember(detail.playlist.id) { mutableStateOf(detail.playlist.name) }
+                var showDeleteConfirm by remember(detail.playlist.id) { mutableStateOf(false) }
+                val canEditPlaylist = detail.playlist.mixed || detail.playlist.editable
 
                 if (showRename) {
                     AlertDialog(
@@ -184,7 +195,11 @@ fun DetailScreen(
                                 onClick = {
                                     val trimmed = renamedText.trim()
                                     if (trimmed.isNotEmpty()) {
-                                        onRenameMixedPlaylist(detail.playlist.id, trimmed)
+                                        if (detail.playlist.mixed) {
+                                            onRenameMixedPlaylist(detail.playlist.id, trimmed)
+                                        } else {
+                                            onRenameProviderPlaylist(detail.playlist.source, detail.playlist.id, trimmed)
+                                        }
                                         showRename = false
                                     }
                                 },
@@ -195,6 +210,29 @@ fun DetailScreen(
                         },
                         dismissButton = {
                             TextButton(onClick = { showRename = false }) {
+                                Text("Cancelar")
+                            }
+                        },
+                    )
+                }
+
+                if (showDeleteConfirm) {
+                    AlertDialog(
+                        onDismissRequest = { showDeleteConfirm = false },
+                        title = { Text("Eliminar playlist") },
+                        text = { Text("¿Seguro que quieres eliminar \"${detail.playlist.name}\"?") },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    showDeleteConfirm = false
+                                    onDeleteProviderPlaylist(detail.playlist.source, detail.playlist.id)
+                                },
+                            ) {
+                                Text("Eliminar")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showDeleteConfirm = false }) {
                                 Text("Cancelar")
                             }
                         },
@@ -216,22 +254,37 @@ fun DetailScreen(
                     onPlayRadio = onPlayRadio,
                     downloadedKeys = downloadedKeys,
                     downloadingKeys = downloadingKeys,
+                    unavailableDownloadKeys = unavailableDownloadKeys,
                     onDownloadTrack = onDownloadTrack,
                     onDownloadCollection = onDownloadCollection,
                     onRemoveDownload = onRemoveDownload,
-                    onRemoveFromPlaylist = if (detail.playlist.mixed) {
-                        { track -> onRemoveFromMixedPlaylist(detail.playlist.id, track) }
-                    } else {
-                        null
-                    },
-                    trailingExtraAction = if (detail.playlist.mixed) {
-                        {
-                            IconButton(onClick = { showRename = true }) {
-                                Icon(Icons.Rounded.Edit, contentDescription = "Renombrar playlist")
+                    onRemoveFromPlaylist = if (canEditPlaylist) {
+                        { track ->
+                            if (detail.playlist.mixed) {
+                                onRemoveFromMixedPlaylist(detail.playlist.id, track)
+                            } else {
+                                onRemoveFromProviderPlaylist(detail.playlist.source, detail.playlist.id, track)
                             }
                         }
                     } else {
                         null
+                    },
+                    trailingExtraAction = {
+                        Row {
+                            IconButton(onClick = { onSharePlaylist(detail.playlist, detail.tracks) }) {
+                                Icon(Icons.Rounded.Share, contentDescription = "Compartir playlist")
+                            }
+                            if (canEditPlaylist) {
+                                IconButton(onClick = { showRename = true }) {
+                                    Icon(Icons.Rounded.Edit, contentDescription = "Renombrar playlist")
+                                }
+                                if (!detail.playlist.mixed) {
+                                    IconButton(onClick = { showDeleteConfirm = true }) {
+                                        Icon(Icons.Rounded.Delete, contentDescription = "Eliminar playlist")
+                                    }
+                                }
+                            }
+                        }
                     },
                     contentPadding = innerPadding,
                 )
@@ -374,6 +427,7 @@ private fun TrackCollectionDetailList(
     onPlayRadio: (TrackDto) -> Unit = {},
     downloadedKeys: Set<String> = emptySet(),
     downloadingKeys: Set<String> = emptySet(),
+    unavailableDownloadKeys: Set<String> = emptySet(),
     onDownloadTrack: (TrackDto) -> Unit = {},
     onDownloadCollection: (List<TrackDto>, String) -> Unit = { _, _ -> },
     onRemoveDownload: (TrackDto) -> Unit = {},
@@ -447,7 +501,7 @@ private fun TrackCollectionDetailList(
                             )
                         }
                         val downloadable = remember(tracks) {
-                            tracks.filter { it.source == SourceKind.YOU_TUBE }
+                            tracks.filter { it.source == SourceKind.YOU_TUBE || it.source == SourceKind.SPOTIFY }
                         }
                         if (downloadable.isNotEmpty()) {
                             val allDone = downloadable.all {
@@ -496,6 +550,7 @@ private fun TrackCollectionDetailList(
                 onStartRadio = { onPlayRadio(track) },
                 isDownloaded = DownloadQueue.trackKey(track.source, track.id) in downloadedKeys,
                 isDownloading = DownloadQueue.trackKey(track.source, track.id) in downloadingKeys,
+                isDownloadUnavailable = DownloadQueue.trackKey(track.source, track.id) in unavailableDownloadKeys,
                 onDownload = { onDownloadTrack(track) },
                 onRemoveDownload = { onRemoveDownload(track) },
                 onRemoveFromPlaylist = onRemoveFromPlaylist?.let { cb -> { cb(track) } },

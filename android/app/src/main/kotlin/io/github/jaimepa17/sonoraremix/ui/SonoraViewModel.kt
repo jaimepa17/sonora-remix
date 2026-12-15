@@ -196,6 +196,14 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
     private val _pendingAddTrack = MutableStateFlow<TrackDto?>(null)
     val pendingAddTrack: StateFlow<TrackDto?> = _pendingAddTrack.asStateFlow()
 
+    private val _editableProviderPlaylists = MutableStateFlow<List<PlaylistDto>>(emptyList())
+    val editableProviderPlaylists: StateFlow<List<PlaylistDto>> = _editableProviderPlaylists.asStateFlow()
+
+    private val _pendingImportPreview = MutableStateFlow<io.github.jaimepa17.sonoraremix.social.OfflinePackPreview?>(null)
+    val pendingImportPreview: StateFlow<io.github.jaimepa17.sonoraremix.social.OfflinePackPreview?> = _pendingImportPreview.asStateFlow()
+
+    val unavailableDownloadKeys: StateFlow<Set<String>> = DownloadQueue.unavailableKeys
+
     private val _logs = MutableStateFlow<List<LogEntryDto>>(emptyList())
 
     private val _soloistStatus = MutableStateFlow<SoloistStatusDto?>(null)
@@ -272,6 +280,11 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             DownloadQueue.downloadCompletedEvents.collect {
                 refreshDownloads()
+            }
+        }
+        viewModelScope.launch {
+            DownloadQueue.unavailableEvents.collect { (_, title) ->
+                _snackbarMessages.tryEmit("Descarga no habilitada para \"$title\" (sin coincidencia exacta)")
             }
         }
         viewModelScope.launch {
@@ -959,10 +972,223 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
     fun requestAddToMixedPlaylist(track: TrackDto) {
         _pendingAddTrack.value = track
         refreshMixedAndSaf()
+        if (track.source == SourceKind.SPOTIFY || track.source == SourceKind.YOU_TUBE) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val core = SonoraCoreHolder.core()
+                val cached = runCatching {
+                    core.cachedLibraryPlaylists(track.source).filter { it.editable }
+                }.getOrDefault(emptyList())
+                if (cached.isNotEmpty()) {
+                    _editableProviderPlaylists.value = cached
+                }
+                val fresh = runCatching {
+                    core.libraryPlaylists(track.source).filter { it.editable }
+                }.getOrDefault(cached)
+                _editableProviderPlaylists.value = fresh
+            }
+        } else {
+            _editableProviderPlaylists.value = emptyList()
+        }
     }
 
     fun dismissAddToMixedPlaylist() {
         _pendingAddTrack.value = null
+        _editableProviderPlaylists.value = emptyList()
+    }
+
+    fun dismissImportPreview() {
+        _pendingImportPreview.value = null
+    }
+
+    fun handleIncomingShareUri(uri: android.net.Uri) {
+        val scheme = uri.scheme?.lowercase()
+        if (scheme == "http" || scheme == "https" || scheme == "sonoraremix") {
+            handleIncomingShareUrl(uri.toString())
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                io.github.jaimepa17.sonoraremix.social.PlaylistPackager.inspectFileUri(getApplication(), uri)
+            }.onSuccess { preview ->
+                _pendingImportPreview.value = preview
+            }.onFailure { err ->
+                _snackbarMessages.tryEmit(err.message ?: "No se pudo abrir la playlist compartida")
+            }
+        }
+    }
+
+    fun handleIncomingShareUrl(rawUrl: String) {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val uri = android.net.Uri.parse(trimmed)
+                val fragment = uri.fragment.orEmpty()
+                val queryD = uri.getQueryParameter("d")
+                val idParam = uri.getQueryParameter("id")
+                val pathSegments = uri.pathSegments
+                val payload = when {
+                    fragment.startsWith("d=") ->
+                        io.github.jaimepa17.sonoraremix.social.SharedPlaylistPayload.decodeStatelessParam(
+                            fragment.removePrefix("d="),
+                        )
+                    !queryD.isNullOrBlank() ->
+                        io.github.jaimepa17.sonoraremix.social.SharedPlaylistPayload.decodeStatelessParam(queryD)
+                    !idParam.isNullOrBlank() ->
+                        io.github.jaimepa17.sonoraremix.social.ShareApiClient.fetchSharedPlaylist(idParam).getOrThrow()
+                    pathSegments.size >= 2 && pathSegments[0] == "s" ->
+                        io.github.jaimepa17.sonoraremix.social.ShareApiClient.fetchSharedPlaylist(pathSegments[1]).getOrThrow()
+                    else -> error("Enlace de playlist no reconocido")
+                }
+                io.github.jaimepa17.sonoraremix.social.OfflinePackPreview(
+                    payload = payload,
+                    isOfflinePack = false,
+                    bundledAudioCount = 0,
+                    sourceUri = null,
+                )
+            }.onSuccess { preview ->
+                _pendingImportPreview.value = preview
+            }.onFailure { err ->
+                _snackbarMessages.tryEmit(err.message ?: "No se pudo cargar la playlist compartida")
+            }
+        }
+    }
+
+    fun confirmImportPlaylist(convertSpotifyToYouTube: Boolean) {
+        val preview = _pendingImportPreview.value ?: return
+        _pendingImportPreview.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val core = SonoraCoreHolder.core()
+                val (tracks, lyrics) = if (preview.isOfflinePack && preview.sourceUri != null) {
+                    io.github.jaimepa17.sonoraremix.social.PlaylistPackager.extractOfflinePack(
+                        getApplication(),
+                        preview.sourceUri,
+                        preview.payload,
+                    )
+                } else {
+                    val mapped = preview.payload.tracks.map { shared ->
+                        val dto = shared.toTrackDto()
+                        if (convertSpotifyToYouTube && dto.source == SourceKind.SPOTIFY) {
+                            runCatching { core.resolveYoutubeMatch(dto) }.getOrNull() ?: dto
+                        } else {
+                            dto
+                        }
+                    }
+                    mapped to emptyList()
+                }
+                core.importSharedPlaylist(preview.payload.name, tracks, lyrics)
+            }.onSuccess { created ->
+                _snackbarMessages.tryEmit("Playlist \"${created.name}\" importada")
+                refreshLibrary()
+                refreshHub()
+                openPlaylist(created.source, created.id, created.mixed)
+            }.onFailure { err ->
+                _snackbarMessages.tryEmit(err.readableCoreMessage())
+            }
+        }
+    }
+
+    fun buildOfflinePack(
+        playlist: PlaylistDto,
+        tracks: List<TrackDto>,
+        onProgress: (Int, Int) -> Unit,
+    ): java.io.File = io.github.jaimepa17.sonoraremix.social.PlaylistPackager.buildOfflinePack(
+        context = getApplication(),
+        core = SonoraCoreHolder.core(),
+        playlist = playlist,
+        tracks = tracks,
+        onProgress = onProgress,
+    )
+
+    fun createProviderPlaylist(source: SourceKind, name: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { SonoraCoreHolder.core().createProviderPlaylist(source, name) }
+                .onSuccess { created ->
+                    _snackbarMessages.tryEmit("Playlist \"${created.name}\" creada")
+                    refreshLibrary()
+                    refreshHub()
+                }
+                .onFailure { _snackbarMessages.tryEmit(it.readableCoreMessage()) }
+        }
+    }
+
+    fun createProviderPlaylistAndAdd(source: SourceKind, name: String, track: TrackDto) {
+        _pendingAddTrack.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val core = SonoraCoreHolder.core()
+                val created = core.createProviderPlaylist(source, name)
+                core.addTrackToProviderPlaylist(source, created.id, track)
+                created
+            }.onSuccess { created ->
+                _snackbarMessages.tryEmit("Añadida a \"${created.name}\"")
+                refreshLibrary()
+                refreshHub()
+            }.onFailure { _snackbarMessages.tryEmit(it.readableCoreMessage()) }
+        }
+    }
+
+    fun addTrackToProviderPlaylist(source: SourceKind, playlistId: String, track: TrackDto) {
+        _pendingAddTrack.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                SonoraCoreHolder.core().addTrackToProviderPlaylist(source, playlistId, track)
+            }.onSuccess {
+                _snackbarMessages.tryEmit("Añadida \"${track.title}\" a la playlist")
+                refreshLibrary()
+                val top = _detailStack.value.lastOrNull()
+                if (top is DetailDestination.Playlist && top.id == playlistId && top.source == source) {
+                    loadDetail(top)
+                }
+            }.onFailure { _snackbarMessages.tryEmit(it.readableCoreMessage()) }
+        }
+    }
+
+    fun removeTrackFromProviderPlaylist(source: SourceKind, playlistId: String, track: TrackDto) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                SonoraCoreHolder.core()
+                    .removeTrackFromProviderPlaylist(source, playlistId, track.id)
+            }.onSuccess {
+                refreshLibrary()
+                val top = _detailStack.value.lastOrNull()
+                if (top is DetailDestination.Playlist && top.id == playlistId && top.source == source) {
+                    loadDetail(top)
+                }
+            }.onFailure { _snackbarMessages.tryEmit(it.readableCoreMessage()) }
+        }
+    }
+
+    fun renameProviderPlaylist(source: SourceKind, playlistId: String, name: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                SonoraCoreHolder.core().renameProviderPlaylist(source, playlistId, name)
+            }.onSuccess {
+                refreshLibrary()
+                refreshHub()
+                val top = _detailStack.value.lastOrNull()
+                if (top is DetailDestination.Playlist && top.id == playlistId && top.source == source) {
+                    loadDetail(top)
+                }
+            }.onFailure { _snackbarMessages.tryEmit(it.readableCoreMessage()) }
+        }
+    }
+
+    fun deleteProviderPlaylist(source: SourceKind, playlistId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { SonoraCoreHolder.core().deleteProviderPlaylist(source, playlistId) }
+                .onSuccess {
+                    _snackbarMessages.tryEmit("Playlist eliminada")
+                    val top = _detailStack.value.lastOrNull()
+                    if (top is DetailDestination.Playlist && top.id == playlistId && top.source == source) {
+                        popDetail()
+                    }
+                    refreshLibrary()
+                    refreshHub()
+                }
+                .onFailure { _snackbarMessages.tryEmit(it.readableCoreMessage()) }
+        }
     }
 
     fun createMixedPlaylist(name: String) {
@@ -1189,7 +1415,7 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
             val core = SonoraCoreHolder.core()
             val supported = tracks.filter { core.sourceSupportsDownloads(it.source) }
             if (supported.isEmpty()) {
-                showMessage("Las descargas persistentes están disponibles para YouTube Music")
+                showMessage("Conecta YouTube Music para habilitar descargas (incluyendo Spotify por coincidencia exacta)")
                 return@launch
             }
             val already = _downloadedKeys.value
