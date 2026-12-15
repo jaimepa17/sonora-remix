@@ -1526,6 +1526,11 @@ impl SonoraCore {
         self.offline_mode.store(enabled, Ordering::Relaxed);
     }
 
+    /// Retires the active AAudio output stream after an Android audio route change (e.g. Bluetooth).
+    pub fn notify_audio_route_changed(&self) {
+        sound::output::reopen_active();
+    }
+
     /// Returns whether offline-only mode is active.
     pub fn is_offline_mode(&self) -> bool {
         self.offline_mode.load(Ordering::Relaxed)
@@ -2256,8 +2261,9 @@ impl PlaybackActor {
                 .engines
                 .get(&source)
                 .is_some_and(|(current_gen, _, _)| *current_gen == generation)
+            && let Some((_, _, old)) = self.engines.remove(&source)
         {
-            self.engines.remove(&source);
+            old.stop();
         }
         if self.active_source != Some(source) || self.active_generation != generation {
             return;
@@ -2313,13 +2319,24 @@ impl PlaybackActor {
                 self.advance_queue(true).await;
             }
             PlaybackEvent::OutputChanged { heard } => {
-                self.engines.remove(&source);
+                if let Some((_, _, old)) = self.engines.remove(&source) {
+                    old.stop();
+                }
+                let should_resume = matches!(
+                    self.status,
+                    PlaybackStatus::Playing | PlaybackStatus::Loading
+                );
                 if let Some(track) = self.order.current().cloned() {
                     let at = heard
                         .filter(|(id, _)| track.id.as_ref() == Some(id))
                         .map(|(_, at)| at)
                         .unwrap_or(self.position);
-                    self.load_track(&track, at, false).await;
+                    self.position = at;
+                    if should_resume {
+                        self.load_track(&track, at, false).await;
+                    } else {
+                        self.publish();
+                    }
                 }
             }
             PlaybackEvent::Unavailable { timed_out, .. } => {

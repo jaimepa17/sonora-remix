@@ -1545,6 +1545,20 @@ pub fn choose_buffer(frames: Option<u32>) {
     }
 }
 
+/// Retires the open output stream so every engine reopens on the current default audio route.
+pub fn reopen_active() {
+    let open = ACTIVE_DEVICE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .upgrade();
+    if let Some(open) = open {
+        log::info!("output: retiring {} after audio route change", open.info.id);
+        open.failed.store(true, Ordering::Release);
+        open.retire();
+        NUDGE.wake();
+    }
+}
+
 /// The device every engine plays on, if a stream is open on one.
 pub fn active_device_info() -> Option<DeviceInfo> {
     let device = ACTIVE_DEVICE
@@ -1921,6 +1935,11 @@ fn open_stream(
         .with_sample_format(config.sample_format())
         .with_error_callback(move |error| match error.kind() {
             cpal::ErrorKind::Xrun => log::debug!("output: buffer underrun"),
+            cpal::ErrorKind::DeviceChanged if cfg!(target_os = "android") => {
+                log::warn!("output: Android audio route changed, reopening stream: {error}");
+                stream_failed.store(true, Ordering::Release);
+                NUDGE.wake();
+            }
             // the server moves a stream that follows the default on its own
             cpal::ErrorKind::DeviceChanged => log::info!("output: the system default moved"),
             cpal::ErrorKind::RealtimeDenied => log::debug!("output: {error}"),

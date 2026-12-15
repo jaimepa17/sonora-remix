@@ -4,6 +4,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -425,14 +427,24 @@ private fun TrackCollectionDetailList(
                     }
                 }
                 if (tracks.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Button(onClick = { onPlayTracks(tracks, 0) }) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                            Text(" Reproducir")
+                            Text(" Reproducir", maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(onClick = { onPlayShuffled(tracks) }) {
                             Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Text(" Aleatorio", modifier = Modifier.padding(start = 6.dp))
+                            Text(
+                                text = " Aleatorio",
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(start = 6.dp),
+                            )
                         }
                         val downloadable = remember(tracks) {
                             tracks.filter { it.source == SourceKind.YOU_TUBE }
@@ -459,6 +471,8 @@ private fun TrackCollectionDetailList(
                                         anyBusy -> "Descargando..."
                                         else -> "Descargar"
                                     },
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.padding(start = 6.dp),
                                 )
                             }

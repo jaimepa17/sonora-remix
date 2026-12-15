@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioAttributes as PlatformAudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
@@ -70,6 +72,32 @@ class SonoraMediaService : MediaLibraryService() {
     private var hasAudioFocus = false
 
     private var noisyReceiverRegistered = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var initialDeviceCallbackSeen = false
+    private val routeChangeRunnable = Runnable {
+        serviceScope.launch(Dispatchers.IO) {
+            runCatching { SonoraCoreHolder.core().notifyAudioRouteChanged() }
+        }
+    }
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+            if (!initialDeviceCallbackSeen) {
+                initialDeviceCallbackSeen = true
+                return
+            }
+            if (addedDevices.any { it.isSink }) {
+                mainHandler.removeCallbacks(routeChangeRunnable)
+                mainHandler.postDelayed(routeChangeRunnable, 350L)
+            }
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+            if (removedDevices.any { it.isSink }) {
+                mainHandler.removeCallbacks(routeChangeRunnable)
+                mainHandler.postDelayed(routeChangeRunnable, 350L)
+            }
+        }
+    }
     private val browseCache = ConcurrentHashMap<String, Pair<List<TrackDto>, Int>>()
     private val searchResultsCache = ConcurrentHashMap<String, List<TrackDto>>()
 
@@ -154,6 +182,7 @@ class SonoraMediaService : MediaLibraryService() {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         noisyReceiverRegistered = true
+        audioManager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
@@ -167,6 +196,8 @@ class SonoraMediaService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(routeChangeRunnable)
+        runCatching { audioManager.unregisterAudioDeviceCallback(audioDeviceCallback) }
         if (noisyReceiverRegistered) {
             runCatching { unregisterReceiver(noisyReceiver) }
             noisyReceiverRegistered = false
