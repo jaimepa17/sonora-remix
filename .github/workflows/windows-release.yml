@@ -28,7 +28,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Cargo on the runner's NTFS drive spends much of its time in the filesystem and Defender, so
       # the checkout and its target directory move to a ReFS Dev Drive. Every step below that reads
@@ -63,7 +63,7 @@ jobs:
       - name: timings
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: timings-windows
           path: ${{ env.DEV_DRIVE_WORKSPACE }}/target/cargo-timings/cargo-timing.html
