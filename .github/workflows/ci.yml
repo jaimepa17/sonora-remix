@@ -62,7 +62,7 @@ jobs:
 
       # Restores the packages' files instead of installing them with apt.
       - name: system dependencies
-        uses: awalsh128/cache-apt-pkgs-action@54581a8d1a80cd2e5c3a14980b06d1d12531a9a0 # v2.0.1
+        uses: awalsh128/cache-apt-pkgs-action@e2386ded6683564b40299d8b8e2ecd74275cd899 # v2.1.0
         with:
           packages: >-
             build-essential pkg-config cmake mold
@@ -95,7 +95,7 @@ jobs:
 
       # nextest runs the tests of every binary in parallel instead of one binary after another,
       # and skips the rustdoc pass for doctests the workspace does not have.
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         if: matrix.task == 'test'
         with:
           tool: cargo-nextest
